@@ -3,6 +3,18 @@ import { api } from "../lib/api";
 
 const pesos = new Intl.NumberFormat("es-CL", { style: "currency", currency: "CLP" });
 const attemptsKey = "uniform-pilot-attempts";
+const sizeOrder = ["XS", "S", "M", "L", "XL", "XXL", "XXXL"];
+
+function compareSizes(a, b) {
+  const aNumber = /^\d+$/.test(a.size);
+  const bNumber = /^\d+$/.test(b.size);
+  if (aNumber && bNumber) return Number(a.size) - Number(b.size);
+  if (aNumber !== bNumber) return aNumber ? -1 : 1;
+  const aIndex = sizeOrder.indexOf(a.size.toUpperCase());
+  const bIndex = sizeOrder.indexOf(b.size.toUpperCase());
+  if (aIndex !== -1 || bIndex !== -1) return (aIndex === -1 ? Infinity : aIndex) - (bIndex === -1 ? Infinity : bIndex);
+  return a.size.localeCompare(b.size, "es", { numeric: true });
+}
 
 async function attemptFor(payload) {
   const bytes = new TextEncoder().encode(JSON.stringify(payload));
@@ -25,6 +37,8 @@ function forgetAttempt(fingerprint) {
 export default function UniformOrder() {
   const [catalog, setCatalog] = useState(null);
   const [quantities, setQuantities] = useState({});
+  const [choices, setChoices] = useState({});
+  const [selectionError, setSelectionError] = useState("");
   const [name, setName] = useState("");
   const [phone, setPhone] = useState("");
   const [message, setMessage] = useState("");
@@ -47,8 +61,41 @@ export default function UniformOrder() {
     return () => controller.abort();
   }, []);
 
-  const selected = (catalog ?? []).filter(({ sku }) => Number(quantities[sku]) > 0);
+  const groups = (catalog ?? []).reduce((result, variant) => {
+    if (!result.has(variant.garment)) result.set(variant.garment, []);
+    result.get(variant.garment).push(variant);
+    return result;
+  }, new Map());
+  const selected = (catalog ?? []).filter(({ sku }) => Object.hasOwn(quantities, sku));
   const total = selected.reduce((sum, { sku, unit_price }) => sum + unit_price * Number(quantities[sku]), 0);
+
+  function addItem(variant, quantity) {
+    const amount = Number(quantity);
+    if (!Number.isInteger(amount) || amount < 1 || amount > 99) {
+      setSelectionError("La cantidad debe ser un número entero entre 1 y 99.");
+      return;
+    }
+    const existing = Number(quantities[variant.sku] ?? 0);
+    if (!Number.isInteger(existing) || existing < 0 || existing + amount > 99) {
+      setSelectionError("La cantidad total por talla no puede superar 99. Revisa el resumen.");
+      return;
+    }
+    if (!(variant.sku in quantities) && selected.length >= 20) {
+      setSelectionError("Puedes agregar hasta 20 prendas y tallas distintas por pedido.");
+      return;
+    }
+    setQuantities({ ...quantities, [variant.sku]: existing + amount });
+    setSelectionError("");
+  }
+
+  function removeItem(sku) {
+    setQuantities(current => {
+      const next = { ...current };
+      delete next[sku];
+      return next;
+    });
+    setSelectionError("");
+  }
 
   async function submit(event) {
     event.preventDefault();
@@ -95,7 +142,7 @@ export default function UniformOrder() {
 
   return (
     <main className="min-h-screen bg-slate-50 px-4 py-10 text-slate-900 sm:py-16">
-      <div className="mx-auto max-w-xl">
+      <div className="mx-auto max-w-3xl">
         <p className="text-sm font-semibold text-sky-800">3D World</p>
         <h1 className="mt-2 text-3xl font-semibold tracking-tight">Uniformes San Francisco</h1>
         {confirmation ? (
@@ -111,20 +158,66 @@ export default function UniformOrder() {
               <legend className="px-1 font-semibold">Prendas y tallas</legend>
               {!catalog && !message && <p role="status">Cargando prendas…</p>}
               {catalog?.length === 0 && <p>Por ahora no hay prendas disponibles.</p>}
-              {catalog?.map(({ sku, garment, size, unit_price }) => (
-                <label key={sku} className="flex items-center justify-between gap-4 py-1">
-                  <span>
-                    <span className="block font-medium">{garment} · Talla {size}</span>
-                    <span className="text-sm text-slate-600">{pesos.format(unit_price)} por unidad</span>
-                  </span>
-                  <input
-                    aria-label={`Cantidad de ${garment}, talla ${size}`}
-                    className="w-20 rounded-lg border border-slate-300 px-2 py-2"
-                    type="number" min="0" max="99" step="1"
-                    value={quantities[sku] ?? "0"}
-                    onChange={(event) => setQuantities({ ...quantities, [sku]: event.target.value })}
-                  />
-                </label>
+              <div className="grid gap-3 sm:grid-cols-2">
+                {Array.from(groups, ([garment, variants]) => {
+                  const sorted = [...variants].sort(compareSizes);
+                  const choice = choices[garment] ?? {};
+                  const variant = sorted.find(({ sku }) => sku === choice.sku) ?? sorted[0];
+                  return (
+                    <section key={garment} className="rounded-xl border border-slate-200 p-3">
+                      <h2 className="font-semibold">{garment}</h2>
+                      <p className="text-sm text-slate-600">{pesos.format(variant.unit_price)} por unidad</p>
+                      <div className="mt-3 flex gap-3">
+                        <label className="min-w-0 flex-1 text-sm">
+                          Talla
+                          <select aria-label={`Talla de ${garment}`} className="mt-1 block w-full rounded-lg border border-slate-300 px-2 py-2"
+                            value={variant.sku}
+                            onChange={event => setChoices({ ...choices, [garment]: { ...choice, sku: event.target.value } })}>
+                            {sorted.map(({ sku, size }) => <option key={sku} value={sku}>{size}</option>)}
+                          </select>
+                        </label>
+                        <label className="w-24 text-sm">
+                          Cantidad
+                          <input aria-label={`Cantidad para agregar de ${garment}`} className="mt-1 block w-full rounded-lg border border-slate-300 px-2 py-2"
+                            type="number" min="1" max="99" step="1"
+                            value={choice.quantity ?? "1"}
+                            onChange={event => setChoices({ ...choices, [garment]: { ...choice, quantity: event.target.value } })} />
+                        </label>
+                      </div>
+                      <button type="button" className="mt-3 w-full rounded-lg border border-sky-800 px-3 py-2 font-semibold text-sky-800"
+                        onClick={() => addItem(variant, choice.quantity ?? "1")}>
+                        Agregar al pedido
+                      </button>
+                    </section>
+                  );
+                })}
+              </div>
+              {selectionError && <p role="alert" className="text-sm text-rose-800">{selectionError}</p>}
+            </fieldset>
+            <fieldset disabled={submitting} className="space-y-3 rounded-2xl border bg-white p-4">
+              <legend className="px-1 font-semibold">Resumen del pedido</legend>
+              {selected.length === 0 && <p className="text-sm text-slate-600">Aún no has agregado prendas.</p>}
+              {selected.map(({ sku, garment, size, unit_price }) => (
+                <div key={sku} className="flex flex-wrap items-end gap-3 border-b border-slate-100 pb-3">
+                  <div className="min-w-0 flex-1">
+                    <p className="font-medium">{garment} · Talla {size}</p>
+                    <p className="text-sm text-slate-600">{pesos.format(unit_price)} por unidad</p>
+                    <p className="text-sm font-semibold">Subtotal {pesos.format(unit_price * Number(quantities[sku]))}</p>
+                  </div>
+                  <label className="w-24 text-sm">
+                    Cantidad
+                    <input aria-label={`Cantidad de ${garment}, talla ${size}`}
+                      className="mt-1 block w-full rounded-lg border border-slate-300 px-2 py-2"
+                      type="number" min="1" max="99" step="1" required
+                      value={quantities[sku]}
+                      onChange={event => setQuantities({ ...quantities, [sku]: event.target.value })} />
+                  </label>
+                  <button type="button" aria-label={`Quitar ${garment}, talla ${size}`}
+                    className="rounded-lg px-2 py-2 text-sm font-semibold text-rose-800 underline"
+                    onClick={() => removeItem(sku)}>
+                    Quitar
+                  </button>
+                </div>
               ))}
             </fieldset>
             <fieldset disabled={submitting} className="space-y-3">

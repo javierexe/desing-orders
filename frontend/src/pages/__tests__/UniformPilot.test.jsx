@@ -17,6 +17,15 @@ const variants = [
   { sku: "SF-M", garment: "Polerón", size: "M", unit_price: 12000 },
 ];
 
+async function addItem(garment, size, quantity = "1") {
+  const select = await screen.findByLabelText(`Talla de ${garment}`);
+  const card = select.closest("section");
+  const option = within(select).getByRole("option", { name: size });
+  fireEvent.change(select, { target: { value: option.value } });
+  fireEvent.change(within(card).getByLabelText(`Cantidad para agregar de ${garment}`), { target: { value: quantity } });
+  fireEvent.click(within(card).getByRole("button", { name: "Agregar al pedido" }));
+}
+
 describe("uniform pilot", () => {
   beforeEach(() => {
     vi.resetAllMocks();
@@ -59,7 +68,7 @@ describe("uniform pilot", () => {
     expect(screen.queryByRole("heading", { name: "Confección de uniformes" }) !== null).toBe(enabled);
   });
 
-  it("offers the loaded 98 variants and submits an XXXL total", async () => {
+  it("groups 98 variants, sorts sizes, edits the summary and submits the validated total", async () => {
     const sizes = ["4", "6", "8", "10", "12", "14", "16", "XS", "S", "M", "L", "XL", "XXL", "XXXL"];
     const garments = [
       ["Polerón", 35900], ["Pantalón Buzo", 18900], ["Polera Piqué", 18900],
@@ -67,25 +76,77 @@ describe("uniform pilot", () => {
       ["Polera Cultura MC", 16900], ["Polerón con Cierre", 36900],
     ];
     const catalog = garments.flatMap(([garment, unit_price], index) =>
-      sizes.map(size => ({ sku: `SF-${index}-${size}`, garment, size, unit_price })));
+      [...sizes].reverse().map(size => ({ sku: `SF-${index}-${size}`, garment, size, unit_price })));
     vi.stubEnv("VITE_UNIFORM_PILOT_ENABLED", "1");
     window.history.replaceState({}, "", "/uniformes/san-francisco");
     api.get.mockResolvedValue(catalog);
-    api.post.mockResolvedValue({ code: "OT-001", total_price: 73800 });
+    api.post.mockResolvedValue({ code: "OT-001", total_price: 91600 });
     render(<App />);
 
-    fireEvent.change(await screen.findByLabelText("Cantidad de Polerón con Cierre, talla XXXL"), { target: { value: "2" } });
-    expect(screen.getAllByRole("spinbutton")).toHaveLength(98);
+    const sizesSelect = await screen.findByLabelText("Talla de Pantalón Buzo");
+    expect(screen.getAllByRole("combobox")).toHaveLength(7);
+    expect(screen.getAllByRole("button", { name: "Agregar al pedido" })).toHaveLength(7);
+    expect(within(sizesSelect).getAllByRole("option").map(option => option.textContent)).toEqual(sizes);
     expect(screen.queryByText(/Polera Demo/)).not.toBeInTheDocument();
-    expect(screen.getByText("Total $73.800")).toBeInTheDocument();
+    await addItem("Pantalón Buzo", "8");
+    await addItem("Pantalón Buzo", "8");
+    await addItem("Pantalón Buzo", "M");
+    expect(screen.getAllByLabelText("Cantidad de Pantalón Buzo, talla 8")).toHaveLength(1);
+    expect(screen.getByLabelText("Cantidad de Pantalón Buzo, talla 8")).toHaveValue(2);
+    expect(screen.getByText("Subtotal $37.800")).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Cantidad de Pantalón Buzo, talla M"), { target: { value: "3" } });
+    expect(screen.getByText("Subtotal $56.700")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Quitar Pantalón Buzo, talla M" }));
+    await addItem("Polera Cultura MC", "XL");
+    await addItem("Polerón con Cierre", "XXXL");
+    expect(screen.getByText("Total $91.600")).toBeInTheDocument();
     fireEvent.change(screen.getByLabelText("Nombre del apoderado"), { target: { value: "Cliente" } });
     fireEvent.change(screen.getByLabelText("Teléfono"), { target: { value: "+56911112222" } });
     fireEvent.click(screen.getByRole("button", { name: "Enviar pedido" }));
     expect(await screen.findByText("Solicitud ingresada")).toBeInTheDocument();
     expect(api.post).toHaveBeenCalledWith("/uniform-pilot/orders", expect.objectContaining({
-      items: [{ sku: "SF-6-XXXL", quantity: 2 }],
-      expected_total: 73800,
+      items: [
+        { sku: "SF-1-8", quantity: 2 },
+        { sku: "SF-5-XL", quantity: 1 },
+        { sku: "SF-6-XXXL", quantity: 1 },
+      ],
+      expected_total: 91600,
     }));
+  });
+
+  it("uses the selected size price and prevents quantities above 99", async () => {
+    vi.stubEnv("VITE_UNIFORM_PILOT_ENABLED", "1");
+    window.history.replaceState({}, "", "/uniformes/san-francisco");
+    api.get.mockResolvedValue(variants);
+    render(<App />);
+
+    await addItem("Polerón", "M", "99");
+    expect(screen.getByText("Total $1.188.000")).toBeInTheDocument();
+    await addItem("Polerón", "M", "1");
+    expect(screen.getByRole("alert")).toHaveTextContent("no puede superar 99");
+    expect(screen.getByLabelText("Cantidad de Polerón, talla M")).toHaveValue(99);
+    await addItem("Polerón", "8", "100");
+    expect(screen.getByRole("alert")).toHaveTextContent("entre 1 y 99");
+    expect(screen.queryByLabelText("Cantidad de Polerón, talla 8")).not.toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Cantidad de Polerón, talla M"), { target: { value: "100" } });
+    expect(screen.getByLabelText("Cantidad de Polerón, talla M")).toBeInvalid();
+  });
+
+  it("limits the order to 20 distinct SKUs while allowing updates to existing lines", async () => {
+    const catalog = Array.from({ length: 21 }, (_, index) => ({
+      sku: `SF-${index}`, garment: "Polerón", size: String(index + 1), unit_price: 10000,
+    }));
+    vi.stubEnv("VITE_UNIFORM_PILOT_ENABLED", "1");
+    window.history.replaceState({}, "", "/uniformes/san-francisco");
+    api.get.mockResolvedValue(catalog);
+    render(<App />);
+
+    for (let size = 1; size <= 20; size++) await addItem("Polerón", String(size));
+    await addItem("Polerón", "21");
+    expect(screen.getByRole("alert")).toHaveTextContent("hasta 20");
+    expect(screen.queryByLabelText("Cantidad de Polerón, talla 21")).not.toBeInTheDocument();
+    await addItem("Polerón", "1");
+    expect(screen.getByLabelText("Cantidad de Polerón, talla 1")).toHaveValue(2);
   });
 
   it("does not submit when the retry identifier cannot be saved", async () => {
@@ -97,7 +158,7 @@ describe("uniform pilot", () => {
     });
     render(<App />);
 
-    fireEvent.change(await screen.findByLabelText("Cantidad de Polerón, talla 8"), { target: { value: "1" } });
+    await addItem("Polerón", "8");
     fireEvent.change(screen.getByLabelText("Nombre del apoderado"), { target: { value: "Apoderada Demo" } });
     fireEvent.change(screen.getByLabelText("Teléfono"), { target: { value: "+56911112222" } });
     fireEvent.click(screen.getByRole("button", { name: "Enviar pedido" }));
@@ -116,8 +177,8 @@ describe("uniform pilot", () => {
       .mockResolvedValueOnce({ code: "OT-002", total_price: 32000 });
 
     async function fillAndSubmit() {
-      fireEvent.change(await screen.findByLabelText("Cantidad de Polerón, talla 8"), { target: { value: "2" } });
-      fireEvent.change(screen.getByLabelText("Cantidad de Polerón, talla M"), { target: { value: "1" } });
+      await addItem("Polerón", "8", "2");
+      await addItem("Polerón", "M");
       fireEvent.change(screen.getByLabelText("Nombre del apoderado"), { target: { value: "Apoderada Demo" } });
       fireEvent.change(screen.getByLabelText("Teléfono"), { target: { value: "+56911112222" } });
       fireEvent.click(screen.getByRole("button", { name: "Enviar pedido" }));
@@ -152,8 +213,8 @@ describe("uniform pilot", () => {
     api.post.mockResolvedValueOnce({ code: "OT-001", total_price: 32000 });
     render(<App />);
 
-    fireEvent.change(await screen.findByLabelText("Cantidad de Polerón, talla 8"), { target: { value: "2" } });
-    fireEvent.change(screen.getByLabelText("Cantidad de Polerón, talla M"), { target: { value: "1" } });
+    await addItem("Polerón", "8", "2");
+    await addItem("Polerón", "M");
     fireEvent.change(screen.getByLabelText("Nombre del apoderado"), { target: { value: "Apoderada Demo" } });
     fireEvent.change(screen.getByLabelText("Teléfono"), { target: { value: "+56911112222" } });
     fireEvent.click(screen.getByRole("button", { name: "Enviar pedido" }));
