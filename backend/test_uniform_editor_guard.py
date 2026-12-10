@@ -13,6 +13,7 @@ from sqlalchemy.pool import StaticPool
 from backend.app import models
 from backend.app.db import get_db
 from backend.app.main import app
+from backend.app.auth import require_staff
 
 if not had_database_url:
     os.environ.pop("DATABASE_URL")
@@ -58,9 +59,11 @@ def client():
             yield session
 
     app.dependency_overrides[get_db] = override_db
+    app.dependency_overrides[require_staff] = lambda: "test-staff"
     with TestClient(app) as test_client:
         yield test_client
     app.dependency_overrides.pop(get_db, None)
+    app.dependency_overrides.pop(require_staff, None)
     engine.dispose()
 
 

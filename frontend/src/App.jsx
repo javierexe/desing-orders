@@ -14,6 +14,7 @@ import OrdersTable from "./pages/OrdersTable.jsx";
 import Reports from "./pages/Reports.jsx";
 import Settings from "./pages/Settings.jsx";
 import UniformOrder from "./pages/UniformOrder.jsx";
+import StaffAccess from "./components/StaffAccess.jsx";
 import { ConfirmDialogProvider } from "./components/ConfirmDialog.jsx";
 import { api } from "./lib/api.js";
 import { startKeepalive, stopKeepalive } from "./utils/keepalive.js";
@@ -48,6 +49,9 @@ function AppInner() {
     try {
       const data = await api.listOrders();
       setOrders(data);
+    } catch (error) {
+      console.error("No se pudieron cargar los pedidos:", error);
+      showToast("No se pudieron cargar los pedidos", "error");
     } finally {
       setLoading(false);
     }
@@ -283,7 +287,7 @@ function AppInner() {
                 {import.meta.env.VITE_UNIFORM_PILOT_ENABLED === "1" && (
                   <Route path="/uniformes/san-francisco" element={<UniformOrder />} />
                 )}
-                <Route path="*" element={<AppInner />} />
+                <Route path="*" element={<StaffAccess><AppInner /></StaffAccess>} />
               </Routes>
             </ConfirmDialogProvider>
           </BrowserRouter>

@@ -4,6 +4,7 @@ import { toast, Toaster } from 'sonner';
 import { Trash2, Package, Tag, Palette, Shirt, Gift, BookOpen, Box, Sparkles, Heart, ArrowUpDown, ArrowUp, ArrowDown } from 'lucide-react';
 import { useConfirmDialog } from '../../components/ConfirmDialog';
 import LogoSpinner from '../../components/LogoSpinner';
+import { authenticatedFetch } from '../../lib/api';
 
 export default function ProductGrid() {
   const { showConfirm } = useConfirmDialog();
@@ -60,7 +61,7 @@ export default function ProductGrid() {
       if (categoryId) url += `&categoria_id=${categoryId}`;
       if (search) url += `&search=${encodeURIComponent(search)}`;
       
-      const res = await fetch(url);
+      const res = await authenticatedFetch(url);
       const products = await res.json();
       setData(Array.isArray(products) ? products : []);
     } catch (err) {
@@ -72,7 +73,7 @@ export default function ProductGrid() {
 
   async function fetchCategories() {
     try {
-      const res = await fetch('/api/categorias');
+      const res = await authenticatedFetch('/api/categorias');
       const cats = await res.json();
       setCategories(Array.isArray(cats) ? cats : []);
     } catch (err) {
@@ -203,7 +204,7 @@ export default function ProductGrid() {
         payload.codigo = row.codigo || producto?.codigo;
       }
 
-      const res = await fetch('/api/productos/bulk', {
+      const res = await authenticatedFetch('/api/productos/bulk', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ updates: [payload], deletes: [], new_categories: [] })
@@ -276,7 +277,7 @@ export default function ProductGrid() {
     console.log('💾 Guardando productos:', JSON.stringify(updates, null, 2));
     
     try {
-      const res = await fetch('/api/productos/bulk', {
+      const res = await authenticatedFetch('/api/productos/bulk', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ updates, deletes: [], new_categories: [] })
@@ -313,7 +314,7 @@ export default function ProductGrid() {
     if (!confirmed) return;
     
     try {
-      const res = await fetch('/api/productos/bulk', {
+      const res = await authenticatedFetch('/api/productos/bulk', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ updates: [], deletes: [productId], new_categories: [] })
@@ -341,7 +342,7 @@ export default function ProductGrid() {
 
     const ids = Array.from(selectedRows);
     try {
-      const res = await fetch('/api/productos/bulk', {
+      const res = await authenticatedFetch('/api/productos/bulk', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ updates: [], deletes: ids, new_categories: [] })
@@ -370,7 +371,7 @@ export default function ProductGrid() {
     };
 
     try {
-      const res = await fetch('/api/productos', {
+      const res = await authenticatedFetch('/api/productos', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(newProduct)
@@ -528,7 +529,7 @@ export default function ProductGrid() {
 
     setSaving(true);
     try {
-      const res = await fetch('/api/productos/bulk', {
+      const res = await authenticatedFetch('/api/productos/bulk', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ 

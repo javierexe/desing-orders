@@ -1,4 +1,5 @@
 // src/utils/http.js
+import { authenticatedFetch } from "../lib/api";
 
 // Error HTTP con status y payload opcional
 export class HttpError extends Error {
@@ -66,7 +67,7 @@ export function buildOrderPayload(form) {
 
 // Helper para fetch JSON con manejo de error uniforme
 export async function fetchJSON(input, init = {}) {
-  const res = await fetch(input, {
+  const res = await authenticatedFetch(input, {
     headers: { "Content-Type": "application/json", ...(init.headers || {}) },
     ...init,
   });

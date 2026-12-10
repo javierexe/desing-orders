@@ -1,6 +1,18 @@
-// frontend/src/lib/api.js
+import { getSupabase } from "./supabase.js";
+
 const DEV = import.meta.env.DEV;
 const API_BASE = (DEV ? "/api" : import.meta.env.VITE_API_BASE_URL) || "/api";
+
+export async function authenticatedFetch(input, options = {}) {
+  const { data, error } = await getSupabase().auth.getSession();
+  if (error) throw error;
+  if (!data.session?.access_token) throw new Error("Se requiere una sesión válida.");
+  const headers = new Headers(options.headers);
+  headers.set("Authorization", `Bearer ${data.session.access_token}`);
+  const url = typeof input === "string" && (input === "/api" || input.startsWith("/api/"))
+    ? `${API_BASE}${input.slice(4)}` : input;
+  return fetch(url, { ...options, headers });
+}
 
 async function http(path, options = {}) {
   // Si el método es GET, no agregues Content-Type para evitar preflight CORS
@@ -17,7 +29,8 @@ async function http(path, options = {}) {
   const url = `${API_BASE}${path}`;
   
   
-  const res = await fetch(url, {
+  const isPublicPilot = path === "/uniform-pilot/catalog" || path === "/uniform-pilot/orders";
+  const res = await (isPublicPilot ? fetch : authenticatedFetch)(url, {
     ...options,
     headers,
   });
@@ -28,7 +41,9 @@ async function http(path, options = {}) {
     try {
       const data = await res.json();
       if (data?.detail) msg += `: ${typeof data.detail === "string" ? data.detail : JSON.stringify(data.detail)}`;
-    } catch {}
+    } catch {
+      // Some error responses do not contain JSON.
+    }
     throw new Error(msg);
   }
 
@@ -39,16 +54,6 @@ async function http(path, options = {}) {
 }
 
 export const api = {
-  // Método POST genérico para FormData y otros casos
-  post: (url, data, config = {}) => {
-    return http(url, {
-      method: 'POST',
-      body: data,
-      ...config
-    });
-  },
-
-  // Métodos existentes
   listOrders: () => http('/orders'),
   createOrder(order) { return http("/orders", { method: "POST", body: JSON.stringify(order) }); },
   updateOrder(code, patch) {
