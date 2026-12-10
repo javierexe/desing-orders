@@ -1,6 +1,7 @@
 // frontend/src/components/Layout.jsx
 import React, { useState } from "react";
 import { NavLink, useLocation, useNavigate } from "react-router-dom";
+import { useStaffAccess } from "./staffContext";
 
 export default function Layout({
   title = "Design Orders",
@@ -13,6 +14,7 @@ export default function Layout({
   const [open, setOpen] = useState(false);
   const location = useLocation();
   const navigate = useNavigate();
+  const staff = useStaffAccess();
 
   // Detectar si estamos en alguna versión del dashboard
   const isDashboard = location.pathname.includes('/dashboard');
@@ -132,11 +134,7 @@ export default function Layout({
               {/* Desktop: acción derecha */}
               <div className="hidden lg:block">{right}</div>
 
-              {/* Chip usuario (placeholder) */}
-              <div className="hidden items-center gap-2 rounded-2xl border border-slate-200 bg-white px-3 py-1.5 text-sm sm:flex">
-                <span className="h-6 w-6 rounded-full bg-sky-300" />
-                Javier
-              </div>
+              <button type="button" onClick={staff.signOut} className="rounded border bg-white px-3 py-2 text-sm">Cerrar sesión</button>
             </div>
           </div>
 
@@ -147,6 +145,7 @@ export default function Layout({
         </div>
 
         {/* Page content */}
+        {staff.message && <p role="alert" className="mb-4 text-rose-700">{staff.message}</p>}
         {children}
       </div>
     </div>

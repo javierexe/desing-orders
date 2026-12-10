@@ -4,7 +4,7 @@ import OrderItemsEditor from "./OrderItemsEditor";
 import AmountDetection from "./AmountDetection";
 import ClientAutocomplete from "./ClientAutocomplete";
 import { buildOrderPayload, HttpError } from "../utils/http";
-import { api } from "../lib/api";
+import { api, authenticatedFetch } from "../lib/api";
 
 // Helpers de fecha (solo fecha, sin hora/TZ)
 function todayISO() {
@@ -307,7 +307,7 @@ export default function NewOrderModal({
     if (editMode && order?.code && target?.id) {
       setDeletingAbono(true);
       try {
-        const res = await fetch(`/api/orders/${order.code}/receipts/${target.id}`, { method: 'DELETE' });
+        const res = await authenticatedFetch(`/api/orders/${order.code}/receipts/${target.id}`, { method: 'DELETE' });
         if (!res.ok) {
           // ignore error but report
           console.error('Error deleting receipt', await res.text());
@@ -339,7 +339,7 @@ export default function NewOrderModal({
     // Si no quedan, limpiar el campo legacy abono_image_url para evitar que reaparezca al reabrir el modal
     if (editMode && order?.code) {
       try {
-        const listRes = await fetch(`/api/orders/${order.code}/receipts`);
+        const listRes = await authenticatedFetch(`/api/orders/${order.code}/receipts`);
         if (listRes.ok) {
           const list = await listRes.json();
           if (!list || list.length === 0) {
@@ -636,7 +636,7 @@ export default function NewOrderModal({
         
         console.log(`📤 [processFiles] Subiendo archivo: ${fileName}, tamaño: ${file.size} bytes`);
         
-        const res = await fetch("/api/upload-abono-image", {
+        const res = await authenticatedFetch("/api/upload-abono-image", {
           method: "POST",
           body: formData,
         });
@@ -774,7 +774,7 @@ export default function NewOrderModal({
           
           for (const item of toPersist) {
             try {
-              const res = await fetch(`/api/orders/${order.code}/receipts`, {
+              const res = await authenticatedFetch(`/api/orders/${order.code}/receipts`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ 
@@ -817,7 +817,7 @@ export default function NewOrderModal({
           const persisted = [];
           for (const item of toPersist) {
             try {
-              const res = await fetch(`/api/orders/${saved.code}/receipts`, {
+              const res = await authenticatedFetch(`/api/orders/${saved.code}/receipts`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ 

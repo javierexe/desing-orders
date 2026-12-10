@@ -1,4 +1,4 @@
-from fastapi import FastAPI, Depends, HTTPException, Body, Response
+from fastapi import FastAPI, APIRouter, Depends, HTTPException, Body, Response
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.orm import Session
 from typing import List, Optional
@@ -9,6 +9,7 @@ from .abono_image import router as abono_image_router
 from .abono_receipts import router as abono_receipts_router
 from .ocr_router import router as ocr_router
 from .uniform_pilot import router as uniform_pilot_router
+from .auth import require_staff
 import logging
 import os
 
@@ -18,9 +19,10 @@ logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
 app = FastAPI()
-app.include_router(abono_image_router)
-app.include_router(abono_receipts_router)
-app.include_router(ocr_router, prefix="/ocr", tags=["OCR"])
+internal = APIRouter(dependencies=[Depends(require_staff)])
+app.include_router(abono_image_router, dependencies=[Depends(require_staff)])
+app.include_router(abono_receipts_router, dependencies=[Depends(require_staff)])
+app.include_router(ocr_router, prefix="/ocr", tags=["OCR"], dependencies=[Depends(require_staff)])
 if os.getenv("UNIFORM_PILOT_ENABLED") == "1":
     app.include_router(uniform_pilot_router)
 
@@ -61,7 +63,11 @@ def calculate_order_totals(order: models.Order):
 def health():
     return {"ok": True}
 
-@app.get("/orders", response_model=List[schemas.OrderOut])
+@internal.get("/auth/me")
+def staff_me(user_id: str = Depends(require_staff)):
+    return {"id": user_id}
+
+@internal.get("/orders", response_model=List[schemas.OrderOut])
 def list_orders(db: Session = Depends(get_db)):
     from sqlalchemy.orm import joinedload
     orders = db.query(models.Order).options(
@@ -116,7 +122,7 @@ def list_orders(db: Session = Depends(get_db)):
     
     return result
 
-@app.post("/orders", response_model=schemas.OrderOut, status_code=201)
+@internal.post("/orders", response_model=schemas.OrderOut, status_code=201)
 def create_order(payload: schemas.OrderCreate, db: Session = Depends(get_db)):
     # ⚠️ Ya no revisamos code, la BD lo maneja.
     # Creamos el objeto sin 'code'
@@ -207,7 +213,7 @@ def create_order(payload: schemas.OrderCreate, db: Session = Depends(get_db)):
     )
 
 
-@app.patch("/orders/{code}", response_model=schemas.OrderOut)
+@internal.patch("/orders/{code}", response_model=schemas.OrderOut)
 def update_order(
     code: str,
     payload: schemas.OrderUpdate = Body(None),
@@ -330,7 +336,7 @@ def update_order(
     )
 
 
-@app.post("/orders/{code}/auto-settle", response_model=schemas.OrderOut)
+@internal.post("/orders/{code}/auto-settle", response_model=schemas.OrderOut)
 def auto_settle_order(code: str, db: Session = Depends(get_db)):
     """
     Auto-liquida la deuda pendiente de un pedido al momento de entregarlo.
@@ -382,7 +388,7 @@ def auto_settle_order(code: str, db: Session = Depends(get_db)):
     )
 
 
-@app.delete("/orders/{code}", status_code=204)
+@internal.delete("/orders/{code}", status_code=204)
 def delete_order(code: str, db: Session = Depends(get_db)):
     order = db.query(models.Order).filter(models.Order.code == code).first()
     if not order:
@@ -394,14 +400,14 @@ def delete_order(code: str, db: Session = Depends(get_db)):
 
 # ==================== ENDPOINTS DE PRODUCTOS ====================
 
-@app.get("/categorias", response_model=List[schemas.CategoriaOut])
+@internal.get("/categorias", response_model=List[schemas.CategoriaOut])
 def get_categorias(db: Session = Depends(get_db)):
     """Obtiene todas las categorías activas"""
     categorias = db.query(models.Categoria).filter(models.Categoria.activo == True).all()
     return categorias
 
 
-@app.post("/categorias", response_model=schemas.CategoriaOut, status_code=201)
+@internal.post("/categorias", response_model=schemas.CategoriaOut, status_code=201)
 def create_categoria(payload: schemas.CategoriaCreate, db: Session = Depends(get_db)):
     """Crea una categoría, validando duplicados por nombre case-insensitive"""
     nombre_norm = payload.nombre.strip()
@@ -420,7 +426,7 @@ def create_categoria(payload: schemas.CategoriaCreate, db: Session = Depends(get
 
 # ==================== CLIENTES ====================
 
-@app.get("/clientes", response_model=List[schemas.ClienteOut])
+@internal.get("/clientes", response_model=List[schemas.ClienteOut])
 def get_clientes(
     search: Optional[str] = None,
     tipo: Optional[str] = None,
@@ -451,7 +457,7 @@ def get_clientes(
     return clientes
 
 
-@app.get("/clientes/{cliente_id}", response_model=schemas.ClienteOut)
+@internal.get("/clientes/{cliente_id}", response_model=schemas.ClienteOut)
 def get_cliente(cliente_id: int, db: Session = Depends(get_db)):
     """Obtiene un cliente por ID"""
     cliente = db.query(models.Cliente).filter(models.Cliente.id == cliente_id).first()
@@ -460,7 +466,7 @@ def get_cliente(cliente_id: int, db: Session = Depends(get_db)):
     return cliente
 
 
-@app.post("/clientes", response_model=schemas.ClienteOut, status_code=201)
+@internal.post("/clientes", response_model=schemas.ClienteOut, status_code=201)
 def create_cliente(cliente: schemas.ClienteCreate, db: Session = Depends(get_db)):
     """Crea un nuevo cliente"""
     # Validar RUT único si se proporciona
@@ -484,7 +490,7 @@ def create_cliente(cliente: schemas.ClienteCreate, db: Session = Depends(get_db)
     return nuevo_cliente
 
 
-@app.put("/clientes/{cliente_id}", response_model=schemas.ClienteOut)
+@internal.put("/clientes/{cliente_id}", response_model=schemas.ClienteOut)
 def update_cliente(cliente_id: int, cliente: schemas.ClienteUpdate, db: Session = Depends(get_db)):
     """Actualiza un cliente existente"""
     db_cliente = db.query(models.Cliente).filter(models.Cliente.id == cliente_id).first()
@@ -510,7 +516,7 @@ def update_cliente(cliente_id: int, cliente: schemas.ClienteUpdate, db: Session 
     return db_cliente
 
 
-@app.delete("/clientes/{cliente_id}", status_code=204)
+@internal.delete("/clientes/{cliente_id}", status_code=204)
 def delete_cliente(cliente_id: int, db: Session = Depends(get_db)):
     """Elimina (desactiva) un cliente"""
     cliente = db.query(models.Cliente).filter(models.Cliente.id == cliente_id).first()
@@ -525,7 +531,7 @@ def delete_cliente(cliente_id: int, db: Session = Depends(get_db)):
 
 # ==================== PRODUCTOS ====================
 
-@app.get("/productos", response_model=List[schemas.ProductoOut])
+@internal.get("/productos", response_model=List[schemas.ProductoOut])
 def get_productos(
     categoria_id: Optional[int] = None,
     search: Optional[str] = None,
@@ -556,7 +562,7 @@ def get_productos(
     return productos
 
 
-@app.get("/productos/{producto_id}", response_model=schemas.ProductoOut)
+@internal.get("/productos/{producto_id}", response_model=schemas.ProductoOut)
 def get_producto(producto_id: int, db: Session = Depends(get_db)):
     """Obtiene un producto por ID"""
     producto = db.query(models.Producto).filter(models.Producto.id == producto_id).first()
@@ -565,7 +571,7 @@ def get_producto(producto_id: int, db: Session = Depends(get_db)):
     return producto
 
 
-@app.post("/productos", response_model=schemas.ProductoOut, status_code=201)
+@internal.post("/productos", response_model=schemas.ProductoOut, status_code=201)
 def create_producto(producto: schemas.ProductoCreate, db: Session = Depends(get_db)):
     """Crea un nuevo producto"""
     # Generar código automáticamente SOLO si tiene categoría
@@ -637,7 +643,7 @@ def generar_codigo_producto(db: Session, categoria_id: int = None):
     return f"{prefijo}-{int(time.time() % 10000)}"
 
 
-@app.post("/productos/bulk", response_model=schemas.ProductoBulkUpsertResponse)
+@internal.post("/productos/bulk", response_model=schemas.ProductoBulkUpsertResponse)
 def bulk_upsert_products(payload: schemas.ProductoBulkUpsertRequest, db: Session = Depends(get_db)):
     """Realiza upsert masivo de productos y soft-deletes.
     - updates: si viene id, intenta actualizar; si no, crea.
@@ -759,7 +765,7 @@ def bulk_upsert_products(payload: schemas.ProductoBulkUpsertRequest, db: Session
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@app.put("/productos/{producto_id}", response_model=schemas.ProductoOut)
+@internal.put("/productos/{producto_id}", response_model=schemas.ProductoOut)
 def update_producto(producto_id: int, producto: schemas.ProductoUpdate, db: Session = Depends(get_db)):
     """Actualiza un producto existente"""
     db_producto = db.query(models.Producto).filter(models.Producto.id == producto_id).first()
@@ -776,7 +782,7 @@ def update_producto(producto_id: int, producto: schemas.ProductoUpdate, db: Sess
     return db_producto
 
 
-@app.delete("/productos/{producto_id}", status_code=204)
+@internal.delete("/productos/{producto_id}", status_code=204)
 def delete_producto(producto_id: int, db: Session = Depends(get_db)):
     """Elimina (desactiva) un producto"""
     producto = db.query(models.Producto).filter(models.Producto.id == producto_id).first()
@@ -787,3 +793,6 @@ def delete_producto(producto_id: int, db: Session = Depends(get_db)):
     producto.activo = False
     db.commit()
     return Response(status_code=204)
+
+
+app.include_router(internal)

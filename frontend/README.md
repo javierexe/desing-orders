@@ -1,3 +1,22 @@
+# Staff access
+
+Set `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` (see `.env.example`) to
+the same Supabase project used by the backend. The frontend uses Supabase
+email/password sign-in, persists and refreshes the session, and signs out from
+the internal app. The public uniform pilot remains available without signing in
+when `VITE_UNIFORM_PILOT_ENABLED=1`.
+
+On the backend set `SUPABASE_URL`, `SUPABASE_ANON_KEY`, and `STAFF_USER_IDS`
+(a comma-separated list of Supabase Auth user UUIDs). Every internal request
+is verified with Supabase and checked against the server-side allowlist. Missing
+or invalid sessions return 401, non-staff sessions return 403, and unavailable
+or misconfigured authentication returns 503. `/health` is public; the two
+`/uniform-pilot` endpoints remain public only when `UNIFORM_PILOT_ENABLED=1`.
+
+Receipt uploads return direct Supabase Storage public URLs, also stored in
+orders and receipts. Protecting API routes does not protect those URLs; access
+depends on the existing Storage bucket policies. This change does not alter them.
+
 # React + Vite
 
 This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.

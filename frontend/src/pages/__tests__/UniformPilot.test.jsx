@@ -7,6 +7,10 @@ import UniformProductionSummary from "../UniformProductionSummary";
 
 vi.mock("../../lib/api", () => ({ api: { get: vi.fn(), post: vi.fn(), listOrders: vi.fn() } }));
 vi.mock("../../utils/keepalive", () => ({ startKeepalive: vi.fn(), stopKeepalive: vi.fn() }));
+vi.mock("../../components/StaffAccess", () => ({ default: ({ children }) => children }));
+vi.mock("../../components/staffContext", () => ({
+  useStaffAccess: () => ({ signOut: vi.fn(), message: "" }),
+}));
 
 const variants = [
   { sku: "SF-8", garment: "Polerón", size: "8", unit_price: 10000 },

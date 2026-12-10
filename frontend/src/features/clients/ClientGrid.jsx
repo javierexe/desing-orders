@@ -4,6 +4,7 @@ import { toast, Toaster } from 'sonner';
 import { Trash2, User, Building2, Users, Plus, ArrowUpDown, ArrowUp, ArrowDown } from 'lucide-react';
 import { useConfirmDialog } from '../../components/ConfirmDialog';
 import LogoSpinner from '../../components/LogoSpinner';
+import { authenticatedFetch } from '../../lib/api';
 
 export default function ClientGrid() {
   const { showConfirm } = useConfirmDialog();
@@ -31,7 +32,7 @@ export default function ClientGrid() {
   async function fetchClients() {
     setLoading(true);
     try {
-      const res = await fetch('/api/clientes?activo=true');
+      const res = await authenticatedFetch('/api/clientes?activo=true');
       const clients = await res.json();
       setData(Array.isArray(clients) ? clients : []);
     } catch (err) {
@@ -111,7 +112,7 @@ export default function ClientGrid() {
     
     try {
       const { id, ...fields } = rowData;
-      const res = await fetch(`/api/clientes/${id}`, {
+      const res = await authenticatedFetch(`/api/clientes/${id}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(fields)
@@ -149,7 +150,7 @@ export default function ClientGrid() {
       await Promise.all(
         updates.map(async (row) => {
           const { id, ...fields } = row;
-          const res = await fetch(`/api/clientes/${id}`, {
+          const res = await authenticatedFetch(`/api/clientes/${id}`, {
             method: 'PUT',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(fields)
@@ -169,7 +170,7 @@ export default function ClientGrid() {
 
   async function handleCreateNew() {
     try {
-      const res = await fetch('/api/clientes', {
+      const res = await authenticatedFetch('/api/clientes', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -210,7 +211,7 @@ export default function ClientGrid() {
     try {
       await Promise.all(
         Array.from(selectedRows).map(id =>
-          fetch(`/api/clientes/${id}`, { method: 'DELETE' })
+          authenticatedFetch(`/api/clientes/${id}`, { method: 'DELETE' })
         )
       );
       
@@ -235,7 +236,7 @@ export default function ClientGrid() {
     if (!confirmed) return;
 
     try {
-      const res = await fetch(`/api/clientes/${clientId}`, { method: 'DELETE' });
+      const res = await authenticatedFetch(`/api/clientes/${clientId}`, { method: 'DELETE' });
       
       if (!res.ok) throw new Error('Error eliminando cliente');
       
