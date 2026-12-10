@@ -15,8 +15,14 @@ class OrderItemBase(BaseModel):
 class OrderItemCreate(OrderItemBase):
     pass
 
+class OrderItemUpdate(OrderItemCreate):
+    id: Optional[int] = None
+    uniform_variant: Optional[dict[str, str]] = None
+
+
 class OrderItemOut(OrderItemBase):
     id: int
+    uniform_variant: Optional[dict[str, str]] = None
 
 
 class OrderBase(BaseModel):
@@ -61,7 +67,7 @@ class OrderUpdate(BaseModel):
     ready_date: Optional[date] = None
     description: Optional[str] = None
     status: Optional[str] = None  # pre-pedido|recibido|diseño|producción|listo|entregado|cancelado
-    items: Optional[List[OrderItemCreate]] = None
+    items: Optional[List[OrderItemUpdate]] = None
     abono_image_url: Optional[str] = None
     receipts: Optional[List["OrderReceiptCreate"]] = None
 

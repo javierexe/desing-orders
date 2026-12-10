@@ -13,6 +13,7 @@ import ClientAdmin from "./pages/ClientAdmin.jsx";
 import OrdersTable from "./pages/OrdersTable.jsx";
 import Reports from "./pages/Reports.jsx";
 import Settings from "./pages/Settings.jsx";
+import UniformOrder from "./pages/UniformOrder.jsx";
 import { ConfirmDialogProvider } from "./components/ConfirmDialog.jsx";
 import { api } from "./lib/api.js";
 import { startKeepalive, stopKeepalive } from "./utils/keepalive.js";
@@ -278,7 +279,12 @@ function AppInner() {
         return (
           <BrowserRouter>
             <ConfirmDialogProvider>
-              <AppInner />
+              <Routes>
+                {import.meta.env.VITE_UNIFORM_PILOT_ENABLED === "1" && (
+                  <Route path="/uniformes/san-francisco" element={<UniformOrder />} />
+                )}
+                <Route path="*" element={<AppInner />} />
+              </Routes>
             </ConfirmDialogProvider>
           </BrowserRouter>
         );

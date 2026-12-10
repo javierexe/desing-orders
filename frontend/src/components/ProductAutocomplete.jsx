@@ -7,6 +7,13 @@ import { useConfirmDialog } from "./ConfirmDialog";
 let productosCache = null;
 let loadingPromise = null;
 
+function productLabel(producto) {
+  const size = producto.especificaciones?.uniform_pilot_size;
+  return typeof size === "string" && size.trim()
+    ? `${producto.nombre} · Talla ${size.trim()}`
+    : producto.nombre;
+}
+
 export default function ProductAutocomplete({ onSelect, value, placeholder = "Buscar producto..." }) {
   const { showAlert } = useConfirmDialog();
   const [productos, setProductos] = useState(productosCache || []);
@@ -104,7 +111,7 @@ export default function ProductAutocomplete({ onSelect, value, placeholder = "Bu
       .replace(/[\u0300-\u036f]/g, ""); // Remover tildes
     
     // Normalizar nombre del producto (campo principal de búsqueda)
-    const nombreNormalizado = String(p.nombre || "")
+    const nombreNormalizado = String(productLabel(p) || "")
       .toLowerCase()
       .normalize("NFD")
       .replace(/[\u0300-\u036f]/g, "");
@@ -115,7 +122,7 @@ export default function ProductAutocomplete({ onSelect, value, placeholder = "Bu
       .normalize("NFD")
       .replace(/[\u0300-\u036f]/g, "");
     
-    // Buscar coincidencias solo en nombre y descripción
+    // Buscar coincidencias en nombre, talla y descripción
     const match = (
       nombreNormalizado.includes(searchTerm) ||
       descripcionNormalizada.includes(searchTerm)
@@ -143,10 +150,10 @@ export default function ProductAutocomplete({ onSelect, value, placeholder = "Bu
   }
 
   function handleProductSelect(producto) {
-    setInputValue(producto.nombre);
+    setInputValue(productLabel(producto));
     setShowSuggestions(false);
     setSelectedIndex(-1);
-    onSelect(producto);
+    onSelect(producto, productLabel(producto));
   }
 
   function handleKeyDown(e) {
@@ -241,7 +248,7 @@ export default function ProductAutocomplete({ onSelect, value, placeholder = "Bu
                   <div className="flex items-start justify-between gap-3">
                     <div className="flex-1 min-w-0">
                       <h4 className="font-semibold text-sm text-slate-800">
-                        {producto.nombre}
+                        {productLabel(producto)}
                       </h4>
                       {producto.descripcion && (
                         <p className="text-xs text-slate-600 mt-0.5 line-clamp-1">

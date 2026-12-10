@@ -61,7 +61,7 @@ export const api = {
   deleteOrder(code) { return http(`/orders/${encodeURIComponent(code)}`, { method: "DELETE" }); },
   
   // Métodos genéricos para OCR y otros usos
-  get(path) { return http(path); },
+  get(path, options) { return http(path, options); },
   post(path, data, options = {}) { 
     return http(path, { 
       method: "POST", 

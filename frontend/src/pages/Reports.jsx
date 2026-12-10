@@ -1,6 +1,7 @@
 // frontend/src/pages/Reports.jsx
 import React, { useMemo } from 'react';
 import { FileText, TrendingUp, DollarSign, Users, Calendar, Download } from 'lucide-react';
+import UniformProductionSummary from './UniformProductionSummary';
 
 export default function Reports({ orders = [] }) {
   const formatCLP = (amount) => {
@@ -86,6 +87,10 @@ export default function Reports({ orders = [] }) {
           Exportar PDF
         </button>
       </div>
+
+      {import.meta.env.VITE_UNIFORM_PILOT_ENABLED === "1" && (
+        <UniformProductionSummary orders={orders} />
+      )}
 
       {/* Resumen General */}
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
