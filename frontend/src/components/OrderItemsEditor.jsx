@@ -3,7 +3,7 @@ import React from "react";
 import { Trash, Copy } from "lucide-react";
 import ProductAutocomplete from "./ProductAutocomplete";
 
-function OrderItemsEditor({ items, editMode = false, manualEntryItemId, onManualEntryCleared, handleAdd, handleDelete, handleChange, handleClone }) {
+function OrderItemsEditor({ items, editMode = false, lockedLines = false, manualEntryItemId, onManualEntryCleared, handleAdd, handleDelete, handleChange, handleClone }) {
 
   // Prevenir submit del formulario al presionar Enter en cualquier input
   function handleKeyDown(e) {
@@ -12,7 +12,7 @@ function OrderItemsEditor({ items, editMode = false, manualEntryItemId, onManual
     }
   }
 
-  function handleProductSelect(idx, producto) {
+  function handleProductSelect(idx, producto, description) {
     if (!producto) {
       // Si limpia el autocompletado, solo actualizar descripción
       handleChange(idx, "description", "");
@@ -20,7 +20,7 @@ function OrderItemsEditor({ items, editMode = false, manualEntryItemId, onManual
     }
 
     // Actualizar descripción automáticamente
-    handleChange(idx, "description", producto.nombre);
+    handleChange(idx, "description", description);
     
     // Calcular precio: precio_base × cantidad
     const cantidad = items[idx].quantity || 1;
@@ -61,8 +61,9 @@ function OrderItemsEditor({ items, editMode = false, manualEntryItemId, onManual
     <div className="space-y-2">
       <div className="flex items-center justify-between mb-2">
         <h4 className="font-semibold text-md">Ítems del pedido</h4>
-        <button type="button" onClick={handleAdd} className="rounded-xl bg-sky-100 px-3 py-1 text-sm font-medium text-sky-700 hover:bg-sky-200">+ Agregar ítem</button>
+        {!lockedLines && <button type="button" onClick={handleAdd} className="rounded-xl bg-sky-100 px-3 py-1 text-sm font-medium text-sky-700 hover:bg-sky-200">+ Agregar ítem</button>}
       </div>
+      {lockedLines && <p className="text-sm text-slate-600">Las prendas, tallas, cantidades y precios del pedido de uniformes no se pueden modificar.</p>}
       {items.length === 0 && <div className="text-sm text-slate-500">Sin ítems aún.</div>}
       {items.length > 0 && (
         <>
@@ -89,11 +90,15 @@ function OrderItemsEditor({ items, editMode = false, manualEntryItemId, onManual
             {/* Columna 1: Autocompletado de producto */}
             <label className="text-sm flex flex-col md:flex-row md:items-center">
               <span className="sr-only">Producto</span>
-              <ProductAutocomplete
-                value={item.description}
-                onSelect={(producto) => handleProductSelect(idx, producto)}
-                placeholder="Busca el producto..."
-              />
+              {lockedLines ? (
+                <input value={item.description} readOnly className="w-full rounded-xl border border-slate-300 px-3 py-2" />
+              ) : (
+                <ProductAutocomplete
+                  value={item.description}
+                  onSelect={(producto, description) => handleProductSelect(idx, producto, description)}
+                  placeholder="Busca el producto..."
+                />
+              )}
             </label>
 
             {/* Columna 2: Cantidad */}
@@ -103,6 +108,7 @@ function OrderItemsEditor({ items, editMode = false, manualEntryItemId, onManual
                 type="number"
                 min={1}
                 value={item.quantity}
+                readOnly={lockedLines}
                 onChange={e => handleQuantityChange(idx, parseInt(e.target.value) || 1)}
                 onKeyDown={handleKeyDown}
                 className="w-full rounded-xl border border-slate-300 px-3 py-2 text-center font-semibold"
@@ -116,6 +122,7 @@ function OrderItemsEditor({ items, editMode = false, manualEntryItemId, onManual
                 <input
                   type="text"
                   value={item.price ? parseInt(item.price).toLocaleString('es-CL') : ""}
+                  readOnly={lockedLines}
                   onChange={e => {
                     const value = e.target.value.replace(/[^0-9]/g, '');
                     handleChange(idx, "price", parseInt(value) || 0);
@@ -162,7 +169,7 @@ function OrderItemsEditor({ items, editMode = false, manualEntryItemId, onManual
               <span className="sr-only">Fecha entrega</span>
               <input
                 type="date"
-                value={item.due_date}
+                value={item.due_date ?? ""}
                 min={editMode ? undefined : todayISO()}
                 onChange={e => handleChange(idx, "due_date", e.target.value)}
                 onKeyDown={handleKeyDown}
@@ -172,12 +179,12 @@ function OrderItemsEditor({ items, editMode = false, manualEntryItemId, onManual
                     : 'border-slate-300'
                 }`}
                 title={editMode && item.due_date && isBeforeTodayISO(item.due_date) ? 'Fecha en el pasado (edición permitida)' : ''}
-                required
+                required={!lockedLines}
               />
             </label>
 
             {/* Columna 6: Acciones (Clonar y Eliminar) */}
-            <div className="flex items-center justify-center gap-1">
+            {!lockedLines && <div className="flex items-center justify-center gap-1">
               <button 
                 type="button" 
                 onClick={() => handleClone?.(idx)} 
@@ -194,7 +201,7 @@ function OrderItemsEditor({ items, editMode = false, manualEntryItemId, onManual
               >
                 <Trash className="w-4 h-4" />
               </button>
-            </div>
+            </div>}
           </div>
         </div>
       ))}

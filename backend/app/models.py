@@ -1,4 +1,4 @@
-from sqlalchemy import Column, Integer, String, Text, text, Date, ForeignKey
+from sqlalchemy import Column, Integer, String, Text, text, Date, ForeignKey, JSON
 from sqlalchemy.orm import relationship
 from .db import Base
 
@@ -36,6 +36,7 @@ class OrderItem(Base):
     due_date = Column(Date, nullable=True)
     price = Column(Integer, nullable=False, default=0)  # Precio del item en pesos chilenos
     paid_amount = Column(Integer, nullable=False, default=0)  # Monto abonado en pesos chilenos
+    uniform_variant = Column(JSON(none_as_null=True), nullable=True)
 
     order = relationship("Order", back_populates="items")
 
@@ -53,9 +54,18 @@ class OrderReceipt(Base):
     order = relationship("Order", back_populates="receipts")
 
 
+class UniformSubmission(Base):
+    __tablename__ = "uniform_submissions"
+
+    request_id = Column(String(36), primary_key=True)
+    fingerprint = Column(String(64), nullable=False)
+    order_code = Column(String(30), nullable=False)
+    total_price = Column(Integer, nullable=False)
+
+
 # ==================== MODELOS DE CATÁLOGO ====================
 
-from sqlalchemy import Boolean, DateTime, ARRAY, JSON
+from sqlalchemy import Boolean, DateTime, ARRAY
 from datetime import datetime
 
 class Categoria(Base):

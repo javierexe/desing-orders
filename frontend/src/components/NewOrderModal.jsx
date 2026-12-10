@@ -108,6 +108,7 @@ export default function NewOrderModal({
     abono_images: []
   });
   const [items, setItems] = useState([]);
+  const uniformOrder = editMode && order?.items?.some(item => item.uniform_variant != null);
   const [uploading, setUploading] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
@@ -741,6 +742,7 @@ export default function NewOrderModal({
     })));
     
     const payloadItems = items.map(item => ({
+      ...(Number.isInteger(item.id) ? { id: item.id } : {}),
       description: item.description,
       due_date: normalizeDate(item.due_date),
       quantity: Number(item.quantity) || 1,
@@ -979,6 +981,7 @@ export default function NewOrderModal({
             <OrderItemsEditor
               items={items}
               editMode={editMode}
+              lockedLines={uniformOrder}
               manualEntryItemId={manualEntryItemId}
               onManualEntryCleared={() => setManualEntryItemId(null)}
               handleAdd={() => {

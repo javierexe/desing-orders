@@ -19,3 +19,8 @@ engine = create_engine(url, pool_pre_ping=True)
 SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False)
 
 Base = declarative_base()
+
+
+def get_db():
+    with SessionLocal() as session:
+        yield session

@@ -3,12 +3,14 @@ from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.orm import Session
 from typing import List, Optional
 from datetime import date
-from .db import SessionLocal
+from .db import get_db
 from . import models, schemas
 from .abono_image import router as abono_image_router
 from .abono_receipts import router as abono_receipts_router
 from .ocr_router import router as ocr_router
+from .uniform_pilot import router as uniform_pilot_router
 import logging
+import os
 
 
 # Configurar logging
@@ -19,6 +21,8 @@ app = FastAPI()
 app.include_router(abono_image_router)
 app.include_router(abono_receipts_router)
 app.include_router(ocr_router, prefix="/ocr", tags=["OCR"])
+if os.getenv("UNIFORM_PILOT_ENABLED") == "1":
+    app.include_router(uniform_pilot_router)
 
 # CORS: ajusta dominios según tu front (localhost:5173, Vercel, etc.)
 app.add_middleware(
@@ -33,13 +37,6 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
-
-def get_db():
-    db = SessionLocal()
-    try:
-        yield db
-    finally:
-        db.close()
 
 def calculate_order_totals(order: models.Order):
     """Calcula los totales de precio, abonos y pendiente para una orden"""
@@ -110,7 +107,8 @@ def list_orders(db: Session = Depends(get_db)):
                 quantity=item.quantity,
                 due_date=item.due_date,
                 price=item.price,
-                paid_amount=item.paid_amount
+                paid_amount=item.paid_amount,
+                uniform_variant=item.uniform_variant,
             ) for item in order.items],
             receipts=receipts,
             **totals
@@ -200,7 +198,8 @@ def create_order(payload: schemas.OrderCreate, db: Session = Depends(get_db)):
             quantity=item.quantity,
             due_date=item.due_date,
             price=item.price,
-            paid_amount=item.paid_amount
+            paid_amount=item.paid_amount,
+            uniform_variant=item.uniform_variant,
         ) for item in order.items],
         receipts=receipts,
         auto_status_changed=auto_status_changed,
@@ -214,8 +213,6 @@ def update_order(
     payload: schemas.OrderUpdate = Body(None),
     db: Session = Depends(get_db)
 ):
-    # Log de inicio de PATCH
-    logger.info(f"[PATCH /orders/{code}] Nuevo estado: {payload.status if payload else order.status}")
     order = db.query(models.Order).filter(models.Order.code == code).first()
     if not order:
         raise HTTPException(status_code=404, detail="Pedido no encontrado")
@@ -228,6 +225,21 @@ def update_order(
 
     if not data:
         return order
+
+    uniform_order = any(item.uniform_variant is not None for item in order.items)
+    if uniform_order and data.get("items") is not None:
+        existing_items = {item.id: item for item in order.items}
+        new_items = data["items"]
+        item_ids = [item.get("id") for item in new_items]
+        if len(item_ids) != len(existing_items) or set(item_ids) != set(existing_items):
+            raise HTTPException(422, "No se pueden agregar, eliminar o clonar prendas de un pedido de uniformes.")
+        for item in new_items:
+            original = existing_items[item["id"]]
+            if any(
+                field in item and item[field] != getattr(original, field)
+                for field in ("description", "quantity", "price", "uniform_variant")
+            ):
+                raise HTTPException(422, "No se pueden modificar las prendas, tallas, cantidades ni precios de un pedido de uniformes.")
 
     # Lógica especial: si el status cambia a "entregado" y no se especifica delivered_date
     if "status" in data:
@@ -254,35 +266,26 @@ def update_order(
         if field != "items":
             setattr(order, field, value)
     
-    # Hacer commit de los cambios simples
-    db.commit()
-
-    # Actualizar ítems si vienen en el payload
-    if "items" in data:
+    if data.get("items") is not None:
         new_items = data["items"]
-        logger.info(f"[PATCH /orders/{code}] Actualizando {len(new_items)} items")
-        for i, item in enumerate(new_items):
-            if isinstance(item, dict):
-                logger.info(f"[PATCH /orders/{code}] Item {i}: desc='{item.get('description')}', price={item.get('price', 0)}, paid_amount={item.get('paid_amount', 0)}")
-            else:
-                logger.info(f"[PATCH /orders/{code}] Item {i}: desc='{item.description}', price={getattr(item, 'price', 0)}, paid_amount={getattr(item, 'paid_amount', 0)}")
-        
-        # Eliminar ítems existentes
-        db.query(models.OrderItem).filter(models.OrderItem.order_id == order.id).delete()
-        db.commit()
-        # Agregar nuevos ítems
-        for item in new_items:
-            order_item = models.OrderItem(
-                order_id=order.id,
-                description=item["description"] if isinstance(item, dict) else item.description,
-                quantity=item["quantity"] if isinstance(item, dict) else item.quantity,
-                due_date=item.get("due_date") if isinstance(item, dict) else item.due_date,
-                price=item.get("price", 0) if isinstance(item, dict) else getattr(item, 'price', 0),
-                paid_amount=item.get("paid_amount", 0) if isinstance(item, dict) else getattr(item, 'paid_amount', 0)
-            )
-            db.add(order_item)
-        db.commit()
-
+        if uniform_order:
+            for item in new_items:
+                original = existing_items[item["id"]]
+                for field in ("paid_amount", "due_date"):
+                    if field in item:
+                        setattr(original, field, item[field])
+        else:
+            variants_by_item = {item.id: item.uniform_variant for item in order.items}
+            db.query(models.OrderItem).filter(models.OrderItem.order_id == order.id).delete()
+            for item in new_items:
+                item_id = item.pop("id", None)
+                item.pop("uniform_variant", None)
+                db.add(models.OrderItem(
+                    order_id=order.id,
+                    uniform_variant=variants_by_item.pop(item_id, None),
+                    **item,
+                ))
+    db.commit()
     db.refresh(order)
     
     # Calcular totales
@@ -318,7 +321,8 @@ def update_order(
             quantity=item.quantity,
             due_date=item.due_date,
             price=item.price,
-            paid_amount=item.paid_amount
+            paid_amount=item.paid_amount,
+            uniform_variant=item.uniform_variant,
         ) for item in order.items],
         receipts=receipts,
         auto_status_changed=auto_status_changed,
@@ -370,7 +374,8 @@ def auto_settle_order(code: str, db: Session = Depends(get_db)):
             quantity=item.quantity,
             due_date=item.due_date,
             price=item.price,
-            paid_amount=item.paid_amount
+            paid_amount=item.paid_amount,
+            uniform_variant=item.uniform_variant,
         ) for item in order.items],
         receipts=receipts,
         **totals
