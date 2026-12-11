@@ -1,4 +1,18 @@
 import { useRef } from "react";
+import { Trash } from "lucide-react";
+
+const letterSizes = ["XS", "S", "M", "L", "XL", "XXL", "XXXL"];
+
+function compareSizes(a, b) {
+  const aNumeric = /^\d+$/.test(a.size);
+  const bNumeric = /^\d+$/.test(b.size);
+  if (aNumeric && bNumeric) return Number(a.size) - Number(b.size);
+  if (aNumeric !== bNumeric) return aNumeric ? -1 : 1;
+  const aIndex = letterSizes.indexOf(a.size.toUpperCase());
+  const bIndex = letterSizes.indexOf(b.size.toUpperCase());
+  if (aIndex !== -1 || bIndex !== -1) return (aIndex === -1 ? Infinity : aIndex) - (bIndex === -1 ? Infinity : bIndex);
+  return a.size.localeCompare(b.size, "es", { numeric: true });
+}
 
 function pesos(value) {
   return Number(value || 0).toLocaleString("es-CL");
@@ -20,12 +34,13 @@ export default function UniformOrderItemsEditor({ items, originalItems, catalog,
     const originalSku = original?.uniform_variant?.sku === sku;
     const unitPrice = originalSku ? original.price / original.quantity : selected.unit_price;
     update(index, {
-      ...(restored ? { id: restored.id } : {}),
+      ...(restored || {}),
+      uniform_garment_draft: undefined,
       uniform_variant: originalSku ? original.uniform_variant : {
         sku: selected.sku, garment: selected.garment, size: selected.size,
       },
       description: originalSku ? original.description : `${selected.garment} · Talla ${selected.size}`.slice(0, 255),
-      price: unitPrice * Number(item.quantity),
+      price: unitPrice * Number(restored ? restored.quantity : item.quantity),
     });
   }
 
@@ -43,26 +58,20 @@ export default function UniformOrderItemsEditor({ items, originalItems, catalog,
   }
 
   function addItem() {
-    const selected = catalog?.find(variant => !items.some(item => item.uniform_variant?.sku === variant.sku));
-    if (!selected) return;
-    const restored = originalItems.find(line => line.uniform_variant?.sku === selected.sku
-      && !items.some(item => item.id === line.id));
-    if (restored) {
-      onItemsChange(current => [...current, { ...restored }]);
-      return;
-    }
     onItemsChange(current => [...current, {
       id: `new-${++nextId.current}`,
-      description: `${selected.garment} · Talla ${selected.size}`.slice(0, 255),
+      description: "",
       quantity: 1,
-      price: selected.unit_price,
+      price: 0,
       paid_amount: 0,
       due_date: null,
-      uniform_variant: { sku: selected.sku, garment: selected.garment, size: selected.size },
+      uniform_variant: null,
+      uniform_garment_draft: "",
     }]);
   }
 
   const canAdd = catalog?.some(variant => !items.some(item => item.uniform_variant?.sku === variant.sku));
+  const garments = [...new Set((catalog ?? []).map(variant => variant.garment))];
   return (
     <div className="space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -82,31 +91,51 @@ export default function UniformOrderItemsEditor({ items, originalItems, catalog,
         const variant = item.uniform_variant;
         const original = originalItems.find(line => line.id === item.id);
         const paid = Number(item.paid_amount) || 0;
+        const uniformLine = Boolean(variant) || item.uniform_garment_draft !== undefined;
+        const garment = item.uniform_garment_draft ?? variant?.garment ?? "";
+        const sizes = (catalog ?? []).filter(option => option.garment === garment).sort(compareSizes);
         return (
-          <section key={item.id} className="space-y-3 rounded-lg border border-slate-200 p-3">
-            <p className="break-words font-medium">
-              {variant ? `${variant.garment} · Talla ${variant.size}` : item.description}
-            </p>
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
-              {variant && (
-                <label className="text-sm sm:col-span-2">
-                  Prenda y talla
-                  <select aria-label={`Prenda y talla ${index + 1}`} value={variant.sku}
-                    disabled={!editable || !catalog} onChange={event => selectVariant(index, event.target.value)}
-                    className="mt-1 w-full min-w-0 rounded-xl border border-slate-300 px-3 py-2">
-                    {!catalog?.some(option => option.sku === variant.sku) && (
-                      <option value={variant.sku}>{variant.garment} · Talla {variant.size} (no disponible)</option>
+          <section key={item.id} className="rounded-lg border border-blue-200 bg-white p-2 shadow-sm">
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-[minmax(0,2.4fr)_minmax(0,0.8fr)_minmax(0,0.7fr)_minmax(0,1.1fr)_minmax(0,1fr)_minmax(0,1.4fr)_auto] lg:items-end">
+              {uniformLine ? (
+                <>
+                <label className="min-w-0 text-sm">
+                  Prenda
+                  <select aria-label={`Prenda ${index + 1}`} value={garment} title={garment}
+                    disabled={!editable || !catalog}
+                    onChange={event => update(index, { uniform_variant: null, uniform_garment_draft: event.target.value, description: "", price: 0 })}
+                    className="mt-1 w-full min-w-0 rounded-xl border border-slate-300 bg-white px-2 py-2">
+                    <option value="">Selecciona una prenda</option>
+                    {garment && !garments.includes(garment) && <option value={garment}>{garment} (no disponible)</option>}
+                    {garments.map(name => <option key={name} value={name}>{name}</option>)}
+                  </select>
+                </label>
+                <label className="min-w-0 text-sm">
+                  Talla
+                  <select aria-label={`Talla ${index + 1}`} value={variant?.sku ?? ""}
+                    disabled={!editable || !catalog || !garment} onChange={event => selectVariant(index, event.target.value)}
+                    className="mt-1 w-full min-w-0 rounded-xl border border-slate-300 bg-white px-2 py-2">
+                    <option value="">Selecciona</option>
+                    {variant && !sizes.some(option => option.sku === variant.sku) && (
+                      <option value={variant.sku}>{variant.size} (no disponible)</option>
                     )}
-                    {catalog?.map(option => (
+                    {sizes.map(option => (
                       <option key={option.sku} value={option.sku}
                         disabled={items.some((other, i) => i !== index && other.uniform_variant?.sku === option.sku)}>
-                        {option.garment} · Talla {option.size}
+                        {option.size}
                       </option>
                     ))}
                   </select>
                 </label>
+                </>
+              ) : (
+                <label className="min-w-0 text-sm sm:col-span-2">
+                  Producto
+                  <input aria-label={`Producto ${index + 1}`} readOnly value={item.description}
+                    className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2" />
+                </label>
               )}
-              {variant && (
+              {uniformLine && (
                 <label className="text-sm">
                   Cantidad
                   <input aria-label={`Cantidad ${index + 1}`} type="number" min="1" max="99" step="1"
@@ -135,12 +164,13 @@ export default function UniformOrderItemsEditor({ items, originalItems, catalog,
                   onChange={event => update(index, { due_date: event.target.value })}
                   className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2" />
               </label>
-              {variant && (
+              {uniformLine && (
                 <div className="flex items-end">
-                  <button type="button" disabled={!editable || paid > 0 || (original?.paid_amount || 0) > 0 || items.filter(line => line.uniform_variant).length <= 1}
+                  <button type="button" aria-label={`Quitar prenda ${index + 1}`} title={`Quitar prenda ${index + 1}`}
+                    disabled={!editable || paid > 0 || (original?.paid_amount || 0) > 0 || items.filter(line => line.uniform_variant || line.uniform_garment_draft !== undefined).length <= 1}
                     onClick={() => onItemsChange(current => current.filter((_, i) => i !== index))}
-                    className="rounded-xl border border-rose-300 px-3 py-2 text-sm text-rose-700 disabled:opacity-50">
-                    Quitar prenda {index + 1}
+                    className="rounded-xl border border-rose-300 p-2 text-rose-700 disabled:opacity-50">
+                    <Trash className="h-5 w-5" />
                   </button>
                 </div>
               )}

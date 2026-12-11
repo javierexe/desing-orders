@@ -352,7 +352,8 @@ export default function NewOrderModal({
     !items.some(item => item.uniform_variant) || items.some(item => {
       const quantity = Number(item.quantity);
       const original = originalOrder.items.find(line => line.id === item.id);
-      return (item.uniform_variant && (!Number.isInteger(quantity) || quantity < 1 || quantity > 99
+      return item.uniform_garment_draft !== undefined
+        || (item.uniform_variant && (!Number.isInteger(quantity) || quantity < 1 || quantity > 99
         || !Number.isInteger(item.price)))
         || (uniformChanges && (item.price < (Number(item.paid_amount) || 0)
           || item.price < (original?.paid_amount || 0)
@@ -1321,7 +1322,7 @@ export default function NewOrderModal({
           
 
           {error && <p role="alert" className="col-span-full text-sm text-rose-600">{error}</p>}
-          {uniformInvalid && <p role="alert" className="col-span-full text-sm text-rose-600">Revisa las cantidades y los abonos antes de guardar.</p>}
+          {uniformInvalid && <p role="alert" className="col-span-full text-sm text-rose-600">Revisa las prendas, tallas, cantidades y abonos antes de guardar.</p>}
           </div>
           <div className="flex shrink-0 flex-wrap items-center gap-3 border-t bg-white px-5 py-3">
             <button

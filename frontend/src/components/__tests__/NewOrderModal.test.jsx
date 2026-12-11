@@ -22,9 +22,17 @@ afterEach(() => {
 
 const catalog = [
   { sku: 'M', garment: 'Polerón', size: 'M', unit_price: 13000 },
+  { sku: '8', garment: 'Polerón', size: '8', unit_price: 11000 },
+  { sku: 'XL2', garment: 'Polerón', size: 'XL', unit_price: 14000 },
+  { sku: '10', garment: 'Polerón', size: '10', unit_price: 12000 },
   { sku: 'S', garment: 'Polera', size: 'S', unit_price: 5000 },
   { sku: 'XL', garment: 'Polerón con Cierre Largo', size: 'XXXL', unit_price: 15000 },
 ];
+
+function selectGarmentAndSize(index, garment, sku) {
+  fireEvent.change(screen.getByLabelText(`Prenda ${index}`), { target: { value: garment } });
+  fireEvent.change(screen.getByLabelText(`Talla ${index}`), { target: { value: sku } });
+}
 
 function uniformOrder(status = 'pre-pedido') {
   return {
@@ -95,16 +103,21 @@ test('edits catalog variants with historical and current prices', async () => {
   mockCatalog();
   const order = uniformOrder();
   const update = vi.spyOn(api, 'updateOrder').mockResolvedValue(order);
-  render(<NewOrderModal open onClose={() => {}} editMode order={order} />);
-  await screen.findAllByRole('option', { name: 'Polerón con Cierre Largo · Talla XXXL' });
+  const onClose = vi.fn();
+  render(<NewOrderModal open onClose={onClose} editMode order={order} />);
+  await screen.findAllByRole('option', { name: 'Polerón con Cierre Largo' });
   fireEvent.change(screen.getByLabelText('Cantidad 1'), { target: { value: '3' } });
   expect(screen.getByLabelText('Precio total 1')).toHaveValue('$30.000');
   await userEvent.click(screen.getByRole('button', { name: 'Quitar prenda 2' }));
-  fireEvent.change(screen.getByLabelText('Prenda y talla 1'), { target: { value: 'S' } });
+  selectGarmentAndSize(1, 'Polera', 'S');
   expect(screen.getByLabelText('Precio total 1')).toHaveValue('$15.000');
   await userEvent.click(screen.getByRole('button', { name: /agregar prenda/i }));
-  fireEvent.change(screen.getByLabelText('Prenda y talla 2'), { target: { value: 'XL' } });
-  expect(screen.getByText('Polerón con Cierre Largo · Talla XXXL', { selector: 'p' })).toBeInTheDocument();
+  expect(screen.getByLabelText('Prenda 2')).toHaveValue('');
+  expect(screen.getByLabelText('Talla 2')).toHaveValue('');
+  expect(screen.getByRole('button', { name: 'Guardar cambios' })).toBeDisabled();
+  fireEvent.change(screen.getByLabelText('Prenda 2'), { target: { value: 'Polerón con Cierre Largo' } });
+  expect(screen.getByRole('button', { name: 'Guardar cambios' })).toBeDisabled();
+  fireEvent.change(screen.getByLabelText('Talla 2'), { target: { value: 'XL' } });
   expect(screen.getByLabelText('Precio total 2')).toHaveValue('$15.000');
   await userEvent.click(screen.getByRole('button', { name: 'Guardar cambios' }));
   await waitFor(() => expect(update).toHaveBeenCalledWith('OT-PILOT', expect.objectContaining({
@@ -114,6 +127,25 @@ test('edits catalog variants with historical and current prices', async () => {
       expect.objectContaining({ quantity: 1, price: 15000, uniform_variant: { sku: 'XL', garment: 'Polerón con Cierre Largo', size: 'XXXL' } }),
     ],
   })));
+  expect(onClose).toHaveBeenCalled();
+});
+
+test('sorts sizes naturally, changes size pricing, and blocks duplicate selections', async () => {
+  const sizes = ['4', '6', '8', '10', '12', '14', '16', 'XS', 'S', 'M', 'L', 'XL', 'XXL', 'XXXL'];
+  vi.spyOn(api, 'get').mockImplementation(async path => path === '/uniform-catalog'
+    ? [...sizes].reverse().map(size => ({ sku: size, garment: 'Polerón', size, unit_price: 11000 }))
+      .concat(catalog.filter(item => item.garment !== 'Polerón')) : []);
+  render(<NewOrderModal open onClose={() => {}} editMode order={uniformOrder()} />);
+  await screen.findAllByRole('option', { name: 'Polerón con Cierre Largo' });
+  expect(Array.from(screen.getByLabelText('Talla 1').options, option => option.textContent))
+    .toEqual(['Selecciona', ...sizes]);
+  fireEvent.change(screen.getByLabelText('Talla 1'), { target: { value: '8' } });
+  expect(screen.getByLabelText('Precio total 1')).toHaveValue('$22.000');
+  await userEvent.click(screen.getByRole('button', { name: /agregar prenda/i }));
+  fireEvent.change(screen.getByLabelText('Prenda 3'), { target: { value: 'Polerón' } });
+  expect(screen.getByLabelText('Talla 3').querySelector('option[value="8"]')).toBeDisabled();
+  fireEvent.change(screen.getByLabelText('Talla 3'), { target: { value: '10' } });
+  expect(screen.getByLabelText('Precio total 3')).toHaveValue('$11.000');
 });
 
 test('requires confirmation during production and preserves changes on conflict', async () => {
@@ -145,15 +177,15 @@ test('refreshes changed catalog prices without discarding the edits', async () =
     .mockRejectedValueOnce(new Error('HTTP 409: El precio cambió.'))
     .mockResolvedValueOnce(uniformOrder());
   render(<NewOrderModal open onClose={() => {}} editMode order={uniformOrder()} />);
-  await screen.findAllByRole('option', { name: 'Polerón con Cierre Largo · Talla XXXL' });
-  fireEvent.change(screen.getByLabelText('Prenda y talla 1'), { target: { value: 'XL' } });
+  await screen.findAllByRole('option', { name: 'Polerón con Cierre Largo' });
+  selectGarmentAndSize(1, 'Polerón con Cierre Largo', 'XL');
   await userEvent.click(screen.getByRole('button', { name: 'Guardar cambios' }));
   expect(await screen.findByRole('alert')).toHaveTextContent('El precio cambió');
   api.get.mockImplementation(async path => path === '/uniform-catalog'
     ? catalog.map(item => item.sku === 'XL' ? { ...item, unit_price: 16000 } : item) : []);
   await userEvent.click(screen.getByRole('button', { name: /actualizar catálogo/i }));
   await waitFor(() => expect(screen.getByLabelText('Precio total 1')).toHaveValue('$32.000'));
-  expect(screen.getByLabelText('Prenda y talla 1')).toHaveValue('XL');
+  expect(screen.getByLabelText('Talla 1')).toHaveValue('XL');
   await userEvent.click(screen.getByRole('button', { name: 'Guardar cambios' }));
   expect(update).toHaveBeenLastCalledWith('OT-PILOT', expect.objectContaining({
     items: [expect.objectContaining({ price: 32000, quantity: 2 }), expect.anything()],
@@ -201,26 +233,29 @@ test('standard order line controls remain editable', async () => {
 test('removing and re-adding a garment restores its identity and recorded price', async () => {
   mockCatalog();
   const update = vi.spyOn(api, 'updateOrder').mockResolvedValue(uniformOrder());
-  render(<NewOrderModal open onClose={() => {}} editMode order={uniformOrder()} />);
-  await screen.findAllByRole('option', { name: 'Polera · Talla S' });
+  const order = uniformOrder();
+  order.items[1] = { ...order.items[1], quantity: 2, price: 8000, due_date: '2026-12-20' };
+  render(<NewOrderModal open onClose={() => {}} editMode order={order} />);
+  await screen.findAllByRole('option', { name: 'Polera' });
   fireEvent.change(screen.getByLabelText('Cantidad 1'), { target: { value: '3' } });
   await userEvent.click(screen.getByRole('button', { name: 'Quitar prenda 2' }));
   await userEvent.click(screen.getByRole('button', { name: /agregar prenda/i }));
+  selectGarmentAndSize(2, 'Polera', 'S');
   await userEvent.click(screen.getByRole('button', { name: 'Guardar cambios' }));
   await waitFor(() => expect(update).toHaveBeenCalledWith('OT-PILOT', expect.objectContaining({
-    items: [expect.anything(), expect.objectContaining({ id: 2, price: 5000, paid_amount: 0 })],
+    items: [expect.anything(), expect.objectContaining({ id: 2, quantity: 2, price: 8000, paid_amount: 0, due_date: '2026-12-20' })],
   })));
 });
 
 test('selecting a removed SKU on a new line restores its identity without randomUUID', async () => {
   vi.stubGlobal('crypto', {});
-  vi.spyOn(api, 'get').mockResolvedValue([catalog[2], catalog[0], catalog[1]]);
+  vi.spyOn(api, 'get').mockResolvedValue([...catalog].reverse());
   const update = vi.spyOn(api, 'updateOrder').mockResolvedValue(uniformOrder());
   render(<NewOrderModal open onClose={() => {}} editMode order={uniformOrder()} />);
-  await screen.findAllByRole('option', { name: 'Polerón con Cierre Largo · Talla XXXL' });
+  await screen.findAllByRole('option', { name: 'Polerón con Cierre Largo' });
   await userEvent.click(screen.getByRole('button', { name: 'Quitar prenda 2' }));
   await userEvent.click(screen.getByRole('button', { name: /agregar prenda/i }));
-  fireEvent.change(screen.getByLabelText('Prenda y talla 2'), { target: { value: 'S' } });
+  selectGarmentAndSize(2, 'Polera', 'S');
   fireEvent.change(screen.getByLabelText('Cantidad 1'), { target: { value: '3' } });
   await userEvent.click(screen.getByRole('button', { name: 'Guardar cambios' }));
   await waitFor(() => expect(update).toHaveBeenCalledWith('OT-PILOT', expect.objectContaining({
