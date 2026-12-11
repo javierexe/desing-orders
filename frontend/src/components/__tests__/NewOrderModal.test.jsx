@@ -321,6 +321,29 @@ test('edits catalog variants with historical and current prices', async () => {
   expect(onClose).toHaveBeenCalled();
 });
 
+test('distinguishes sleeve and color options and filters other schools', async () => {
+  const shirt = { sku: 'SHIRT-ML-M', school: 'san-francisco', garment: 'Polera Deportiva',
+    sleeve: 'larga', color: '', size: 'M', unit_price: 18900 };
+  vi.spyOn(api, 'get').mockResolvedValue([
+    ...catalog, shirt, { ...shirt, sku: 'SHIRT-MC-M', sleeve: 'corta' },
+    { ...shirt, sku: 'OTHER-M', school: 'otra', garment: 'Otra escuela' },
+  ]);
+  const order = uniformOrder();
+  const update = vi.spyOn(api, 'updateOrder').mockResolvedValue(order);
+  render(<NewOrderModal open onClose={() => {}} editMode order={order} />);
+  await screen.findAllByRole('option', { name: 'Polera Deportiva' });
+  expect(screen.queryByRole('option', { name: 'Otra escuela' })).not.toBeInTheDocument();
+  selectGarmentAndSize(1, 'Polera Deportiva', 'SHIRT-ML-M');
+  expect(screen.getByRole('option', { name: 'Manga corta · M' })).toBeInTheDocument();
+  expect(screen.getByRole('option', { name: 'Manga larga · M' })).toBeInTheDocument();
+  fireEvent.change(screen.getByLabelText('Abono 1'), { target: { value: '2000' } });
+  await userEvent.click(screen.getByRole('button', { name: 'Guardar cambios' }));
+  await waitFor(() => expect(update).toHaveBeenCalledWith('OT-PILOT', expect.objectContaining({
+    items: [expect.objectContaining({ price: 37800, paid_amount: 2000,
+      uniform_variant: expect.objectContaining({ school: 'san-francisco', sleeve: 'larga' }) }), expect.anything()],
+  })));
+});
+
 test('sorts sizes naturally, changes size pricing, and blocks duplicate selections', async () => {
   const sizes = ['4', '6', '8', '10', '12', '14', '16', 'XS', 'S', 'M', 'L', 'XL', 'XXL', 'XXXL'];
   vi.spyOn(api, 'get').mockImplementation(async path => path === '/uniform-catalog'

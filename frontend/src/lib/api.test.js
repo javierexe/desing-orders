@@ -29,7 +29,7 @@ it("uses authentication for internal calls but not the public pilot", async () =
   await api.listOrders();
   expect(fetch.mock.calls[0][1].headers.get("Authorization")).toBe("Bearer test-token");
   getSupabase.mockClear();
-  await api.get("/uniform-pilot/catalog");
+  await api.get("/uniform-pilot/catalog?school=san-francisco");
   expect(getSupabase).not.toHaveBeenCalled();
   expect(fetch.mock.calls[1][1].headers.Authorization).toBeUndefined();
   await api.post("/uniform-pilot/orders", { name: "Test" });

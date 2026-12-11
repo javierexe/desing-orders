@@ -7,6 +7,7 @@ import AmountDetection from "./AmountDetection";
 import ClientAutocomplete from "./ClientAutocomplete";
 import { buildOrderPayload, HttpError } from "../utils/http";
 import { api, authenticatedFetch } from "../lib/api";
+import { description as uniformDescription, snapshot as uniformSnapshot } from "../lib/uniformCatalog";
 
 // Helpers de fecha (solo fecha, sin hora/TZ)
 function todayISO() {
@@ -160,8 +161,8 @@ export default function NewOrderModal({
         if (!selected) return item;
         return {
           ...item,
-          description: `${selected.garment} · Talla ${selected.size}`.slice(0, 255),
-          uniform_variant: { sku: selected.sku, garment: selected.garment, size: selected.size },
+          description: uniformDescription(selected),
+          uniform_variant: uniformSnapshot(selected),
           price: selected.unit_price * Number(item.quantity),
         };
       }));
@@ -828,7 +829,8 @@ export default function NewOrderModal({
               <UniformOrderItemsEditor
                 items={items}
                 originalItems={originalOrder.items}
-                catalog={uniformCatalog}
+                catalog={uniformCatalog?.filter(variant => (variant.school || "san-francisco") ===
+                  (originalOrder.items.find(item => item.uniform_variant)?.uniform_variant?.school || "san-francisco")) ?? null}
                 catalogError={catalogError}
                 editable={["pre-pedido", "recibido", "diseño", "producción"].includes(originalOrder.status)}
                 onItemsChange={setItems}

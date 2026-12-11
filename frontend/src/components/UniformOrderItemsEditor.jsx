@@ -1,5 +1,6 @@
 import { useRef } from "react";
 import { Trash } from "lucide-react";
+import { description, snapshot } from "../lib/uniformCatalog";
 
 const letterSizes = ["XS", "S", "M", "L", "XL", "XXL", "XXXL"];
 
@@ -36,10 +37,8 @@ export default function UniformOrderItemsEditor({ items, originalItems, catalog,
     update(index, {
       ...(restored || {}),
       uniform_garment_draft: undefined,
-      uniform_variant: originalSku ? original.uniform_variant : {
-        sku: selected.sku, garment: selected.garment, size: selected.size,
-      },
-      description: originalSku ? original.description : `${selected.garment} · Talla ${selected.size}`.slice(0, 255),
+      uniform_variant: originalSku ? original.uniform_variant : snapshot(selected),
+      description: originalSku ? original.description : description(selected),
       price: unitPrice * Number(restored ? restored.quantity : item.quantity),
     });
   }
@@ -122,7 +121,7 @@ export default function UniformOrderItemsEditor({ items, originalItems, catalog,
                     {sizes.map(option => (
                       <option key={option.sku} value={option.sku}
                         disabled={items.some((other, i) => i !== index && other.uniform_variant?.sku === option.sku)}>
-                        {option.size}
+                        {[option.sleeve && `Manga ${option.sleeve}`, option.color, option.size].filter(Boolean).join(" · ")}
                       </option>
                     ))}
                   </select>

@@ -173,6 +173,31 @@ def test_catalog_is_available_to_staff_without_public_pilot_flag(client):
     assert {item["sku"] for item in response.json()} == {"M", "S", "XL"}
 
 
+def test_editor_rejects_replacing_entire_order_with_another_school(client):
+    dependency = app.dependency_overrides[get_db]()
+    session = next(dependency)
+    try:
+        session.add(models.Producto(
+            codigo="OTHER-M", nombre="Polerón", precio_base=12000, activo=True,
+            requiere_cotizacion=False,
+            especificaciones={"uniform_pilot_size": "M", "uniform_school": "otra",
+                              "uniform_garment": "Polerón", "uniform_sleeve": "", "uniform_color": ""},
+        ))
+        session.commit()
+    finally:
+        dependency.close()
+    before = order(client, "OT-PILOT")
+    response = client.patch("/orders/OT-PILOT", json={
+        "uniform_revision": before["uniform_revision"],
+        "items": [{"description": "Polerón · Talla M", "quantity": 1, "price": 12000,
+                   "paid_amount": 0, "uniform_variant": {
+                       "sku": "OTHER-M", "school": "otra", "garment": "Polerón",
+                       "sleeve": "", "color": "", "size": "M"}}],
+    })
+    assert response.status_code == 422
+    assert order(client, "OT-PILOT")["items"] == before["items"]
+
+
 def test_uniform_quantity_preserves_original_price_and_addition_uses_catalog(client):
     before = order(client, "OT-PILOT")
     items = deepcopy(before["items"])

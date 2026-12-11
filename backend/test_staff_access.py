@@ -143,7 +143,7 @@ def test_staff_workflows_and_anonymous_pilot(internal_client, monkeypatch):
     assert internal_client.get("/uniform-catalog", headers=STAFF).json()[0]["sku"] == "SYN-M"
     assert internal_client.get("/uniform-pilot/catalog").json()[0]["sku"] == "SYN-M"
     pilot = internal_client.post("/uniform-pilot/orders", json={
-        "request_id": str(uuid4()), "name": "Cliente Demo", "phone": "+56911112222",
+        "request_id": str(uuid4()), "school": "san-francisco", "name": "Cliente Demo", "phone": "+56911112222",
         "items": [{"sku": "SYN-M", "quantity": 2}], "expected_total": 20000,
     })
     assert pilot.status_code == 201

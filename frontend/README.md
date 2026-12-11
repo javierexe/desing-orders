@@ -33,6 +33,29 @@ Older API clients must send this revision. If a price changes, refresh the catal
 if another user changes the order, reopen it to load the latest version.
 Payment-only edits remain available in every status.
 
+## Uniform catalog
+
+The public form selects a school and sends its identifier with the order. The
+server validates every SKU and price against that school's active catalog; it
+rejects duplicate SKUs and mixed-school orders. Staff editing retains recorded
+prices, payments and snapshots for unchanged variants. Legacy snapshots without
+school, sleeve or color remain unchanged and show missing options as unrecorded.
+
+The San Francisco price list contains 94 combinations. To review a catalog
+update, use an explicitly selected database and first run
+`python backend/load_uniform_pilot_catalog.py --database-url <url> --dry-run`.
+Without `--dry-run`, the script applies its changes in one transaction. It
+retains existing unambiguous SKU identities and deactivates obsolete pilot
+variants, including ambiguous old shirt/color SKUs; it does not change order
+snapshots or payments. Back up and review the target before any shared update.
+Existing submission IDs can still replay the original payload after catalog
+changes. The new form sends `school`; an older payload without it is scoped to
+San Francisco so a previously interrupted submission can still be retried.
+
+Size guides use the supplied measurements in centimeters and display only sizes
+available for the selected garment and options. Trouser waist measurements are
+shown with a warning because they are pending customer confirmation.
+
 # React + Vite
 
 This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.

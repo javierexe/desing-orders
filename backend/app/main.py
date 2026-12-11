@@ -8,7 +8,7 @@ from . import models, schemas
 from .abono_image import router as abono_image_router
 from .abono_receipts import router as abono_receipts_router
 from .ocr_router import router as ocr_router
-from .uniform_pilot import available_variants, uniform_revision, router as uniform_pilot_router
+from .uniform_pilot import available_variants, uniform_revision, variant_description, variant_snapshot, router as uniform_pilot_router
 from .auth import require_staff
 import logging
 import os
@@ -251,6 +251,10 @@ def validate_uniform_update(db, order, items, confirmed):
             changes.append((original, None))
 
     catalog = None
+    order_schools = {
+        item.uniform_variant.get("school", "san-francisco")
+        for item in order.items if item.uniform_variant
+    }
     requested_skus = {
         item["uniform_variant"].get("sku")
         for item in items
@@ -261,6 +265,7 @@ def validate_uniform_update(db, order, items, confirmed):
         )
     }
     skus = set()
+    schools = set()
     uniform_count = 0
     for item in items:
         original = existing.get(item.get("id"))
@@ -286,6 +291,9 @@ def validate_uniform_update(db, order, items, confirmed):
         ):
             raise HTTPException(422, "Conserva el identificador de la prenda existente.")
         skus.add(sku)
+        schools.add(variant.get("school", "san-francisco"))
+        if structural and len(schools) > 1:
+            raise HTTPException(422, "No se pueden mezclar prendas de distintos colegios.")
         uniform_count += 1
         if structural and (not isinstance(quantity, int) or quantity < 1 or quantity > 99):
             raise HTTPException(422, "La cantidad debe estar entre 1 y 99.")
@@ -307,11 +315,13 @@ def validate_uniform_update(db, order, items, confirmed):
             selected = catalog.get(sku)
             if selected is None:
                 raise HTTPException(409, "Una prenda seleccionada ya no está disponible.")
-            expected_variant = selected.model_dump(include={"sku", "garment", "size"})
+            if len(order_schools) != 1 or (selected.school or "san-francisco") not in order_schools:
+                raise HTTPException(422, "La prenda no pertenece al colegio del pedido.")
+            expected_variant = variant_snapshot(selected)
             if variant != expected_variant:
                 raise HTTPException(409, "El catálogo cambió. Actualízalo antes de guardar.")
             variant = expected_variant
-            description = f"{selected.garment} · Talla {selected.size}"[:255]
+            description = variant_description(selected)
             price = selected.unit_price * quantity
         if same_sku and item.get("description", description) != description:
             raise HTTPException(422, "La descripción debe corresponder a la prenda seleccionada.")

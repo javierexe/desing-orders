@@ -29,7 +29,7 @@ async function http(path, options = {}) {
   const url = `${API_BASE}${path}`;
   
   
-  const isPublicPilot = path === "/uniform-pilot/catalog" || path === "/uniform-pilot/orders";
+  const isPublicPilot = path.split("?")[0] === "/uniform-pilot/catalog" || path === "/uniform-pilot/orders";
   const res = await (isPublicPilot ? fetch : authenticatedFetch)(url, {
     ...options,
     headers,
