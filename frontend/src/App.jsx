@@ -74,9 +74,11 @@ function AppInner() {
     }
   }
 
-  async function handleChangeStatus(code, status) {
+  async function handleChangeStatus(code, status, uniformRevision) {
     try {
-      const updateResult = await api.updateOrder(code, { status });
+      const updateResult = await api.updateOrder(code, {
+        status, ...(uniformRevision ? { uniform_revision: uniformRevision } : {}),
+      });
       
       // Actualizar el pedido específico con la respuesta del servidor
       setOrders(prev => prev.map(o => 

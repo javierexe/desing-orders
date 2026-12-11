@@ -60,8 +60,11 @@ export const api = {
     
     return http(`/orders/${encodeURIComponent(code)}`, { method: "PATCH", body: JSON.stringify(patch) });
   },
-  autoSettleOrder(code) {
-    return http(`/orders/${encodeURIComponent(code)}/auto-settle`, { method: "POST" });
+  autoSettleOrder(code, uniformRevision) {
+    return http(`/orders/${encodeURIComponent(code)}/auto-settle`, {
+      method: "POST",
+      ...(uniformRevision ? { body: JSON.stringify({ uniform_revision: uniformRevision }) } : {}),
+    });
   },
   deleteOrder(code) { return http(`/orders/${encodeURIComponent(code)}`, { method: "DELETE" }); },
   

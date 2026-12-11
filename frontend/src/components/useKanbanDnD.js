@@ -1,5 +1,5 @@
 // frontend/src/components/useKanbanDnD.js
-import { useState } from "react";
+import { useRef, useState } from "react";
 import {
   MouseSensor,
   TouchSensor,
@@ -15,6 +15,7 @@ export function useKanbanDnD(columns, setColumns, getOrderById, onChangeStatus, 
   const { showConfirm } = useConfirmDialog();
   // Estado para guardar las columnas originales al iniciar el drag
   const [originalColumns, setOriginalColumns] = useState(null);
+  const draggedOrderRef = useRef(null);
   
   const mouseSensor = useSensor(MouseSensor, { activationConstraint: { distance: 6 } });
   const touchSensor = useSensor(TouchSensor, { activationConstraint: { delay: 180, tolerance: 6 } });
@@ -24,6 +25,7 @@ export function useKanbanDnD(columns, setColumns, getOrderById, onChangeStatus, 
 
   function handleDragStart(e) {
   setOriginalColumns({ ...columns });
+  draggedOrderRef.current = getOrderById(String(e.active.id));
   setActiveId(e.active.id);
   }
 
@@ -74,7 +76,7 @@ export function useKanbanDnD(columns, setColumns, getOrderById, onChangeStatus, 
     
     // Solo ejecutar si hubo cambio de columna
     if (from && to && from !== to) {
-      const moved = getOrderById(aId);
+      const moved = draggedOrderRef.current;
       
       if (moved && onChangeStatus) {
         // Verificar si se está moviendo a "entregado"
@@ -82,7 +84,7 @@ export function useKanbanDnD(columns, setColumns, getOrderById, onChangeStatus, 
           handleDeliveryConfirmation(moved, to);
         } else {
           // Para todos los demás movimientos, incluido pre_pedido → recibido
-          onChangeStatus(moved.code, backendStatus[to] || to);
+          onChangeStatus(moved.code, backendStatus[to] || to, moved.uniform_revision);
         }
       }
     }
@@ -114,10 +116,10 @@ export function useKanbanDnD(columns, setColumns, getOrderById, onChangeStatus, 
         // Auto-liquidar la deuda
         try {
           console.log(`💰 Auto-liquidando deuda de ${formattedPending} para pedido ${order.code}`);
-          await api.autoSettleOrder(order.code);
+          const settled = await api.autoSettleOrder(order.code, order.uniform_revision);
           console.log(`✅ Deuda auto-liquidada exitosamente`);
           // Mover a entregado después de liquidar
-          onChangeStatus(order.code, backendStatus[targetStatus] || targetStatus);
+          onChangeStatus(order.code, backendStatus[targetStatus] || targetStatus, settled.uniform_revision);
         } catch (error) {
           console.error('❌ Error al auto-liquidar deuda:', error);
           alert(`Error al procesar el pago: ${error.message || 'Error desconocido'}`);
@@ -125,7 +127,7 @@ export function useKanbanDnD(columns, setColumns, getOrderById, onChangeStatus, 
         }
       } else if (result === null) {
         // Entregar con deuda pendiente (botón neutral)
-        onChangeStatus(order.code, backendStatus[targetStatus] || targetStatus);
+        onChangeStatus(order.code, backendStatus[targetStatus] || targetStatus, order.uniform_revision);
       } else {
         // Cancelar (result === false)
         revertColumns(order.code);
@@ -141,7 +143,7 @@ export function useKanbanDnD(columns, setColumns, getOrderById, onChangeStatus, 
       });
       
       if (confirmed) {
-        onChangeStatus(order.code, backendStatus[targetStatus] || targetStatus);
+        onChangeStatus(order.code, backendStatus[targetStatus] || targetStatus, order.uniform_revision);
       } else {
         // Revertir el drag visual si cancela
         revertColumns(order.code);

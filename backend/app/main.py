@@ -8,7 +8,7 @@ from . import models, schemas
 from .abono_image import router as abono_image_router
 from .abono_receipts import router as abono_receipts_router
 from .ocr_router import router as ocr_router
-from .uniform_pilot import router as uniform_pilot_router
+from .uniform_pilot import available_variants, uniform_revision, router as uniform_pilot_router
 from .auth import require_staff
 import logging
 import os
@@ -67,6 +67,10 @@ def health():
 def staff_me(user_id: str = Depends(require_staff)):
     return {"id": user_id}
 
+@internal.get("/uniform-catalog")
+def staff_uniform_catalog(db: Session = Depends(get_db)):
+    return list(available_variants(db).values())
+
 @internal.get("/orders", response_model=List[schemas.OrderOut])
 def list_orders(db: Session = Depends(get_db)):
     from sqlalchemy.orm import joinedload
@@ -117,6 +121,7 @@ def list_orders(db: Session = Depends(get_db)):
                 uniform_variant=item.uniform_variant,
             ) for item in order.items],
             receipts=receipts,
+            uniform_revision=uniform_revision(order),
             **totals
         ))
     
@@ -213,17 +218,167 @@ def create_order(payload: schemas.OrderCreate, db: Session = Depends(get_db)):
     )
 
 
+def validate_uniform_update(db, order, items, confirmed):
+    existing = {item.id: item for item in order.items}
+    ids = [item["id"] for item in items if item.get("id") is not None]
+    if len(ids) != len(set(ids)) or any(item_id not in existing for item_id in ids):
+        raise HTTPException(422, "Los identificadores de los ítems no son válidos.")
+
+    structural = set(ids) != set(existing)
+    date_changed = False
+    for item in items:
+        original = existing.get(item.get("id"))
+        if original is None:
+            structural = True
+            continue
+        variant = item.get("uniform_variant", original.uniform_variant)
+        if variant != original.uniform_variant or item.get("quantity", original.quantity) != original.quantity:
+            structural = True
+        if item.get("due_date", original.due_date) != original.due_date:
+            date_changed = True
+
+    if structural or date_changed:
+        if order.status not in ("pre-pedido", "recibido", "diseño", "producción"):
+            raise HTTPException(422, "No se pueden modificar prendas en este estado.")
+        if order.status in ("diseño", "producción") and not confirmed:
+            raise HTTPException(422, "Confirma la modificación de un pedido en producción.")
+
+    changes = []
+    for item_id, original in existing.items():
+        if item_id not in ids:
+            if original.paid_amount:
+                raise HTTPException(422, "No se puede eliminar una prenda con abonos.")
+            changes.append((original, None))
+
+    catalog = None
+    requested_skus = {
+        item["uniform_variant"].get("sku")
+        for item in items
+        if item.get("uniform_variant") and (
+            item.get("id") not in existing
+            or not existing[item["id"]].uniform_variant
+            or item["uniform_variant"].get("sku") != existing[item["id"]].uniform_variant.get("sku")
+        )
+    }
+    skus = set()
+    uniform_count = 0
+    for item in items:
+        original = existing.get(item.get("id"))
+        variant = item.get("uniform_variant", original.uniform_variant if original else None)
+        quantity = item.get("quantity", original.quantity if original else 1)
+        if variant is None:
+            if original is None:
+                raise HTTPException(422, "Selecciona una prenda del catálogo.")
+            if any(field in item and item[field] != getattr(original, field)
+                   for field in ("description", "quantity", "price", "uniform_variant")):
+                raise HTTPException(422, "No se puede modificar un ítem que no es uniforme.")
+            paid = item.get("paid_amount", original.paid_amount)
+            if structural and (paid < 0 or paid > original.price or paid < original.paid_amount):
+                raise HTTPException(422, "La modificación no puede reducir ni exceder los abonos registrados.")
+            changes.append((original, {field: item[field] for field in ("paid_amount", "due_date") if field in item}))
+            continue
+        sku = variant.get("sku")
+        if not sku or sku in skus:
+            raise HTTPException(422, "Cada prenda y talla debe aparecer una sola vez.")
+        if original is None and any(
+            old.id not in ids and old.uniform_variant and old.uniform_variant.get("sku") == sku
+            for old in existing.values()
+        ):
+            raise HTTPException(422, "Conserva el identificador de la prenda existente.")
+        skus.add(sku)
+        uniform_count += 1
+        if structural and (not isinstance(quantity, int) or quantity < 1 or quantity > 99):
+            raise HTTPException(422, "La cantidad debe estar entre 1 y 99.")
+
+        same_sku = original is not None and original.uniform_variant is not None and sku == original.uniform_variant.get("sku")
+        if same_sku:
+            if variant != original.uniform_variant:
+                raise HTTPException(422, "Los datos de la prenda no son válidos.")
+            description = original.description
+            if quantity == original.quantity:
+                price = original.price
+            else:
+                if original.quantity <= 0 or original.price % original.quantity:
+                    raise HTTPException(422, "No se puede determinar el precio unitario original.")
+                price = (original.price // original.quantity) * quantity
+        else:
+            if catalog is None:
+                catalog = available_variants(db, lock=True, skus=requested_skus)
+            selected = catalog.get(sku)
+            if selected is None:
+                raise HTTPException(409, "Una prenda seleccionada ya no está disponible.")
+            expected_variant = selected.model_dump(include={"sku", "garment", "size"})
+            if variant != expected_variant:
+                raise HTTPException(409, "El catálogo cambió. Actualízalo antes de guardar.")
+            variant = expected_variant
+            description = f"{selected.garment} · Talla {selected.size}"[:255]
+            price = selected.unit_price * quantity
+        if same_sku and item.get("description", description) != description:
+            raise HTTPException(422, "La descripción debe corresponder a la prenda seleccionada.")
+        if item.get("price", price) != price or ((original is None or not same_sku) and "price" not in item):
+            raise HTTPException(409, "El precio cambió. Actualiza el catálogo antes de guardar.")
+        paid = item.get("paid_amount", original.paid_amount if original else 0)
+        if structural and (paid < 0 or paid > price or (original and (paid < original.paid_amount or price < original.paid_amount))):
+            raise HTTPException(422, "La modificación no puede reducir ni exceder los abonos registrados.")
+        values = {
+            "description": description,
+            "quantity": quantity,
+            "price": price,
+            "uniform_variant": variant,
+            "paid_amount": paid,
+        }
+        if "due_date" in item:
+            values["due_date"] = item["due_date"]
+        changes.append((original, values))
+    if not uniform_count:
+        raise HTTPException(422, "El pedido debe conservar al menos una prenda de uniforme.")
+    return changes
+
+
+def order_update_response(order, auto_status_changed=None):
+    receipts = [schemas.OrderReceiptOut(id=r.id, url=r.url, filename=r.filename, storage_key=r.storage_key, uploaded_at=r.uploaded_at)
+                for r in order.receipts]
+    return schemas.OrderOut(
+        id=order.id,
+        code=order.code,
+        client_name=order.client_name,
+        title=order.title,
+        description=order.description,
+        status=order.status,
+        delivery_method=order.delivery_method,
+        due_date=order.due_date,
+        delivered_date=order.delivered_date,
+        ready_date=order.ready_date,
+        abono_image_url=order.abono_image_url,
+        items=[schemas.OrderItemOut(
+            id=item.id,
+            description=item.description,
+            quantity=item.quantity,
+            due_date=item.due_date,
+            price=item.price,
+            paid_amount=item.paid_amount,
+            uniform_variant=item.uniform_variant,
+        ) for item in order.items],
+        receipts=receipts,
+        auto_status_changed=auto_status_changed,
+        uniform_revision=uniform_revision(order),
+        **calculate_order_totals(order),
+    )
+
+
 @internal.patch("/orders/{code}", response_model=schemas.OrderOut)
 def update_order(
     code: str,
     payload: schemas.OrderUpdate = Body(None),
     db: Session = Depends(get_db)
 ):
-    order = db.query(models.Order).filter(models.Order.code == code).first()
+    order = db.query(models.Order).filter(models.Order.code == code).with_for_update().first()
     if not order:
         raise HTTPException(status_code=404, detail="Pedido no encontrado")
 
     data = payload.model_dump(exclude_unset=True) if payload else {}
+    revision = data.pop("uniform_revision", None)
+    confirmed = data.pop("uniform_edit_confirmed", False)
 
     # Normalizar abono_image_url en actualizaciones: convertir "" a None
     if "abono_image_url" in data and not data.get("abono_image_url"):
@@ -233,19 +388,10 @@ def update_order(
         return order
 
     uniform_order = any(item.uniform_variant is not None for item in order.items)
+    if uniform_order and revision != uniform_revision(order):
+        raise HTTPException(409, "El pedido cambió. Recárgalo antes de guardar.")
     if uniform_order and data.get("items") is not None:
-        existing_items = {item.id: item for item in order.items}
-        new_items = data["items"]
-        item_ids = [item.get("id") for item in new_items]
-        if len(item_ids) != len(existing_items) or set(item_ids) != set(existing_items):
-            raise HTTPException(422, "No se pueden agregar, eliminar o clonar prendas de un pedido de uniformes.")
-        for item in new_items:
-            original = existing_items[item["id"]]
-            if any(
-                field in item and item[field] != getattr(original, field)
-                for field in ("description", "quantity", "price", "uniform_variant")
-            ):
-                raise HTTPException(422, "No se pueden modificar las prendas, tallas, cantidades ni precios de un pedido de uniformes.")
+        uniform_changes = validate_uniform_update(db, order, data["items"], confirmed)
 
     # Lógica especial: si el status cambia a "entregado" y no se especifica delivered_date
     if "status" in data:
@@ -275,11 +421,14 @@ def update_order(
     if data.get("items") is not None:
         new_items = data["items"]
         if uniform_order:
-            for item in new_items:
-                original = existing_items[item["id"]]
-                for field in ("paid_amount", "due_date"):
-                    if field in item:
-                        setattr(original, field, item[field])
+            for original, values in uniform_changes:
+                if original is None:
+                    order.items.append(models.OrderItem(**values))
+                elif values is None:
+                    order.items.remove(original)
+                else:
+                    for field, value in values.items():
+                        setattr(original, field, value)
         else:
             variants_by_item = {item.id: item.uniform_variant for item in order.items}
             db.query(models.OrderItem).filter(models.OrderItem.order_id == order.id).delete()
@@ -291,6 +440,15 @@ def update_order(
                     uniform_variant=variants_by_item.pop(item_id, None),
                     **item,
                 ))
+    auto_status_changed = False
+    if uniform_order:
+        if order.status == "pre-pedido" and calculate_order_totals(order)["total_paid"] > 0:
+            order.status = "recibido"
+            auto_status_changed = True
+        db.flush()
+        result = order_update_response(order, auto_status_changed)
+        db.commit()
+        return result
     db.commit()
     db.refresh(order)
     
@@ -298,7 +456,7 @@ def update_order(
     totals = calculate_order_totals(order)
     
     # Lógica automática: si está en pre-pedido y tiene cualquier abono, cambiar a recibido
-    auto_status_changed = False
+
     total_paid = totals.get("total_paid", 0)
     
     if order.status == "pre-pedido" and total_paid > 0:
@@ -332,21 +490,25 @@ def update_order(
         ) for item in order.items],
         receipts=receipts,
         auto_status_changed=auto_status_changed,
+        uniform_revision=uniform_revision(order),
         **totals
     )
 
 
 @internal.post("/orders/{code}/auto-settle", response_model=schemas.OrderOut)
-def auto_settle_order(code: str, db: Session = Depends(get_db)):
+def auto_settle_order(code: str, payload: Optional[schemas.UniformRevision] = Body(None), db: Session = Depends(get_db)):
     """
     Auto-liquida la deuda pendiente de un pedido al momento de entregarlo.
     Actualiza todos los items para que paid_amount = price.
     """
     logger.info(f"[POST /orders/{code}/auto-settle] Auto-liquidando deuda pendiente")
     
-    order = db.query(models.Order).filter(models.Order.code == code).first()
+    order = db.query(models.Order).filter(models.Order.code == code).with_for_update().first()
     if not order:
         raise HTTPException(status_code=404, detail="Pedido no encontrado")
+    uniform_order = any(item.uniform_variant is not None for item in order.items)
+    if uniform_order and (payload is None or payload.uniform_revision != uniform_revision(order)):
+        raise HTTPException(409, "El pedido cambió. Recárgalo antes de liquidar.")
     
     # Actualizar cada item para liquidar la deuda
     for item in order.items:
@@ -354,6 +516,11 @@ def auto_settle_order(code: str, db: Session = Depends(get_db)):
             logger.info(f"   Item '{item.description}': ${item.paid_amount} → ${item.price}")
             item.paid_amount = item.price
     
+    if uniform_order:
+        db.flush()
+        result = order_update_response(order)
+        db.commit()
+        return result
     db.commit()
     db.refresh(order)
     
@@ -384,6 +551,7 @@ def auto_settle_order(code: str, db: Session = Depends(get_db)):
             uniform_variant=item.uniform_variant,
         ) for item in order.items],
         receipts=receipts,
+        uniform_revision=uniform_revision(order),
         **totals
     )
 

@@ -17,6 +17,22 @@ Receipt uploads return direct Supabase Storage public URLs, also stored in
 orders and receipts. Protecting API routes does not protect those URLs; access
 depends on the existing Storage bucket policies. This change does not alter them.
 
+## Editing uniform orders
+
+Staff can load `/uniform-catalog` even when the public pilot is disabled. Quantity
+changes retain the recorded unit price; new or changed SKUs use the current
+catalog price. Paid lines cannot be removed or reduced below their recorded
+payment. At least one uniform line must remain. Garment, quantity and item
+delivery-date changes in diseño or producción require confirmation; they cannot
+be changed in listo or entregado.
+
+The server checks the displayed price and requires the returned `uniform_revision`
+for every uniform-order PATCH and auto-settle request, including status and payment
+updates. Auto-settle returns the revision to use for a subsequent status change.
+Older API clients must send this revision. If a price changes, refresh the catalog in the editor;
+if another user changes the order, reopen it to load the latest version.
+Payment-only edits remain available in every status.
+
 # React + Vite
 
 This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.

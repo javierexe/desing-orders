@@ -129,9 +129,11 @@ export default function OrdersTable() {
   }
 
   // Cambiar estado de un pedido
-  async function handleStatusChange(orderId, newStatus) {
+  async function handleStatusChange(order, newStatus) {
     try {
-      await api.patch(`/orders/${orderId}`, { status: newStatus });
+      await api.updateOrder(order.code, {
+        status: newStatus, ...(order.uniform_revision ? { uniform_revision: order.uniform_revision } : {}),
+      });
       toast.success('Estado actualizado');
       fetchOrders();
     } catch (error) {
@@ -272,7 +274,7 @@ export default function OrdersTable() {
           <div className="flex justify-center">
             <select
               value={row.original.status}
-              onChange={(e) => handleStatusChange(row.original.id, e.target.value)}
+              onChange={(e) => handleStatusChange(row.original, e.target.value)}
               className={`px-3 py-1.5 rounded-full text-xs font-medium border-0 cursor-pointer ${statusConfig.color}`}
             >
               {STATUS_OPTIONS.map(opt => (

@@ -253,4 +253,16 @@ describe("uniform pilot", () => {
     expect(within(rows[1]).getAllByRole("cell").map(cell => cell.textContent)).toEqual(["8", "2", "3"]);
     expect(within(rows[2]).getAllByRole("cell").map(cell => cell.textContent)).toEqual(["M", "1", "0"]);
   });
+
+  it("updates production totals when edited variants and quantities change", () => {
+    const orders = [{ status: "recibido", items: [{ uniform_variant: variants[0], quantity: 2 }] }];
+    const { rerender } = render(<UniformProductionSummary orders={orders} />);
+    expect(within(screen.getAllByRole("row")[1]).getAllByRole("cell").map(cell => cell.textContent))
+      .toEqual(["8", "0", "2"]);
+    rerender(<UniformProductionSummary orders={[{
+      status: "recibido", items: [{ uniform_variant: variants[1], quantity: 3 }],
+    }]} />);
+    expect(within(screen.getAllByRole("row")[1]).getAllByRole("cell").map(cell => cell.textContent))
+      .toEqual(["M", "0", "3"]);
+  });
 });

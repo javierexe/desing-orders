@@ -1,5 +1,5 @@
 # app/schemas.py
-from pydantic import BaseModel, field_validator, ConfigDict
+from pydantic import BaseModel, field_validator, model_validator, ConfigDict
 from typing import Literal, Optional, List
 from datetime import date
 from datetime import datetime
@@ -23,6 +23,10 @@ class OrderItemUpdate(OrderItemCreate):
 class OrderItemOut(OrderItemBase):
     id: int
     uniform_variant: Optional[dict[str, str]] = None
+
+
+class UniformRevision(BaseModel):
+    uniform_revision: Optional[str] = None
 
 
 class OrderBase(BaseModel):
@@ -70,6 +74,17 @@ class OrderUpdate(BaseModel):
     items: Optional[List[OrderItemUpdate]] = None
     abono_image_url: Optional[str] = None
     receipts: Optional[List["OrderReceiptCreate"]] = None
+    uniform_revision: Optional[str] = None
+    uniform_edit_confirmed: bool = False
+
+    @model_validator(mode="before")
+    @classmethod
+    def _strict_uniform_quantities(cls, value):
+        if isinstance(value, dict) and value.get("uniform_revision") is not None:
+            for item in value.get("items") or []:
+                if isinstance(item, dict) and "quantity" in item and type(item["quantity"]) is not int:
+                    raise ValueError("La cantidad de uniformes debe ser un entero.")
+        return value
 
     @field_validator("client_name", "title", "description", mode="before")
     @classmethod
@@ -97,6 +112,7 @@ class OrderOut(OrderBase):
     total_paid: Optional[int] = None   # Suma de abonos de todos los items en pesos chilenos
     pending_amount: Optional[int] = None  # Diferencia entre total_price y total_paid en pesos chilenos
     auto_status_changed: Optional[bool] = None  # Indica si el status cambió automáticamente
+    uniform_revision: Optional[str] = None
 
     # Pydantic v2: usa model_config en lugar de Config
     model_config = ConfigDict(from_attributes=True)

@@ -1,6 +1,8 @@
 import { useState, useEffect, useMemo, useRef } from "react";
 import { Trash, ExternalLink, Eye, Upload, CloudUpload, Check, Clock, Tag, CheckCircle, Calculator, Clipboard, File } from "lucide-react";
 import OrderItemsEditor from "./OrderItemsEditor";
+import UniformOrderItemsEditor from "./UniformOrderItemsEditor";
+import { useConfirmDialog } from "./ConfirmDialog";
 import AmountDetection from "./AmountDetection";
 import ClientAutocomplete from "./ClientAutocomplete";
 import { buildOrderPayload, HttpError } from "../utils/http";
@@ -108,7 +110,13 @@ export default function NewOrderModal({
     abono_images: []
   });
   const [items, setItems] = useState([]);
-  const uniformOrder = editMode && order?.items?.some(item => item.uniform_variant != null);
+  const initialOrderRef = useRef(order);
+  const uniformRevisionRef = useRef(order?.uniform_revision);
+  const originalOrder = initialOrderRef.current ?? order;
+  const uniformOrder = editMode && originalOrder?.items?.some(item => item.uniform_variant != null);
+  const [uniformCatalog, setUniformCatalog] = useState(null);
+  const [catalogError, setCatalogError] = useState("");
+  const { showConfirm } = useConfirmDialog();
   const [uploading, setUploading] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
@@ -134,6 +142,51 @@ export default function NewOrderModal({
   // Normaliza date a yyyy-mm-dd (para precargar el form)
   const normDate = (v) => (v ? String(v).slice(0, 10) : "");
 
+  async function refreshUniformCatalog() {
+    try {
+      const catalog = await api.get("/uniform-catalog");
+      if (!Array.isArray(catalog)) throw new Error("Respuesta de catálogo inválida.");
+      setUniformCatalog(catalog);
+      const missing = items.some(item => {
+        const original = originalOrder.items.find(line => line.id === item.id);
+        return item.uniform_variant && original?.uniform_variant?.sku !== item.uniform_variant.sku
+          && !catalog.some(variant => variant.sku === item.uniform_variant.sku);
+      });
+      setCatalogError(missing ? "Una prenda seleccionada ya no está disponible. Selecciona otra." : "");
+      setItems(current => current.map(item => {
+        const original = originalOrder.items.find(line => line.id === item.id);
+        if (!item.uniform_variant || original?.uniform_variant?.sku === item.uniform_variant.sku) return item;
+        const selected = catalog.find(variant => variant.sku === item.uniform_variant.sku);
+        if (!selected) return item;
+        return {
+          ...item,
+          description: `${selected.garment} · Talla ${selected.size}`.slice(0, 255),
+          uniform_variant: { sku: selected.sku, garment: selected.garment, size: selected.size },
+          price: selected.unit_price * Number(item.quantity),
+        };
+      }));
+      setError("");
+    } catch {
+      setCatalogError("No se pudo actualizar el catálogo. Inténtalo nuevamente.");
+    }
+  }
+
+  useEffect(() => {
+    if (!open || !uniformOrder) return;
+    const controller = new AbortController();
+    setUniformCatalog(null);
+    setCatalogError("");
+    api.get("/uniform-catalog", { signal: controller.signal })
+      .then(data => {
+        if (!Array.isArray(data)) throw new Error("Respuesta de catálogo inválida.");
+        if (!controller.signal.aborted) setUniformCatalog(data);
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setCatalogError("No se pudo cargar el catálogo. Cierra y vuelve a abrir para reintentar.");
+      });
+    return () => controller.abort();
+  }, [open, uniformOrder, order?.code]);
+
   useEffect(() => {
     if (!open) {
       // Limpiar ref al cerrar
@@ -143,6 +196,8 @@ export default function NewOrderModal({
     // Limpiar ref al abrir
     uploadedFilesRef.current = [];
     if (editMode && order) {
+      initialOrderRef.current = order;
+      uniformRevisionRef.current = order.uniform_revision;
       const next = {
         client_name: order.client_name ?? "",
         title: order.title ?? "",
@@ -272,8 +327,8 @@ export default function NewOrderModal({
   const displayedFileName = (form.abono_images && form.abono_images.length) ? getFileNameFromUrl(form.abono_images[0]?.url || form.abono_images[0]) : "";
 
   const isDirty = useMemo(
-    () => JSON.stringify({ form, items }) !== JSON.stringify({ form: initialFormRef.current, items: editMode && order ? (order.items ?? []) : [] }),
-    [form, items, editMode, order]
+    () => JSON.stringify({ form, items }) !== JSON.stringify({ form: initialFormRef.current, items: editMode && originalOrder ? (originalOrder.items ?? []) : [] }),
+    [form, items, editMode, originalOrder]
   );
 
   const isValid = Boolean(
@@ -281,6 +336,28 @@ export default function NewOrderModal({
     form.title?.trim() &&
     form.delivery_method?.trim()
     // si quieres due_date obligatorio: && form.due_date?.trim()
+  );
+  const uniformChanges = uniformOrder && (
+    items.length !== originalOrder.items.length || items.some(item => {
+      const original = originalOrder.items.find(line => line.id === item.id);
+      return !original || item.uniform_variant?.sku !== original.uniform_variant?.sku
+        || Number(item.quantity) !== original.quantity;
+    })
+  );
+  const uniformLineChanges = uniformChanges || (uniformOrder && items.some(item => {
+    const original = originalOrder.items.find(line => line.id === item.id);
+    return original && normDate(item.due_date) !== normDate(original.due_date);
+  }));
+  const uniformInvalid = uniformOrder && (
+    !items.some(item => item.uniform_variant) || items.some(item => {
+      const quantity = Number(item.quantity);
+      const original = originalOrder.items.find(line => line.id === item.id);
+      return (item.uniform_variant && (!Number.isInteger(quantity) || quantity < 1 || quantity > 99
+        || !Number.isInteger(item.price)))
+        || (uniformChanges && (item.price < (Number(item.paid_amount) || 0)
+          || item.price < (original?.paid_amount || 0)
+          || (Number(item.paid_amount) || 0) < (original?.paid_amount || 0)));
+    })
   );
 
   // En modo edición, permitir fechas pasadas (solo advertir visualmente)
@@ -303,60 +380,40 @@ export default function NewOrderModal({
     const current = form.abono_images || [];
     if (index < 0 || index >= current.length) return;
     const target = current[index];
-    // Si tiene id y estamos en edición, eliminar en backend
-    if (editMode && order?.code && target?.id) {
-      setDeletingAbono(true);
-      try {
+    setDeletingAbono(true);
+    setError("");
+    try {
+      if (editMode && order?.code && target?.id) {
         const res = await authenticatedFetch(`/api/orders/${order.code}/receipts/${target.id}`, { method: 'DELETE' });
-        if (!res.ok) {
-          // ignore error but report
-          console.error('Error deleting receipt', await res.text());
-        } else {
-          onNotify?.('Comprobante eliminado', 'success');
-          // Recargar el pedido para obtener estado actualizado
-          if (editMode && order?.code) {
-            try {
-              const updated = await api.getOrder(order.code);
-              onUpdated?.(updated);
-            } catch (err) {
-              console.error('Error refrescando pedido:', err);
-              onUpdated?.();
-            }
-          } else {
-            onUpdated?.();
-          }
-        }
-      } catch (err) {
-        console.error(err);
-      } finally {
-        setDeletingAbono(false);
+        if (!res.ok) throw new Error(`No se pudo eliminar el comprobante (HTTP ${res.status}).`);
+        onNotify?.('Comprobante eliminado', 'success');
       }
-    }
-    // Actualizar UI localmente (eliminar el item)
-    setForm(f => ({ ...f, abono_images: dedupeReceipts(f.abono_images.filter((_, i) => i !== index)) }));
-
-    // Si estamos en edición y la orden existe, verificar si ya no quedan receipts en el servidor
-    // Si no quedan, limpiar el campo legacy abono_image_url para evitar que reaparezca al reabrir el modal
-    if (editMode && order?.code) {
-      try {
+      setForm(f => ({ ...f, abono_images: dedupeReceipts(f.abono_images.filter((_, i) => i !== index)) }));
+      if (editMode && order?.code) {
         const listRes = await authenticatedFetch(`/api/orders/${order.code}/receipts`);
-        if (listRes.ok) {
-          const list = await listRes.json();
-          if (!list || list.length === 0) {
-            // Limpiar abono_image_url en el pedido (en backend se normaliza "" a None)
-            try {
-              const updated = await api.updateOrder(order.code, { abono_image_url: "" });
-              // opcional: notificar y refrescar
-              onNotify?.('Comprobante principal limpiado', 'info');
-              onUpdated?.(updated);
-            } catch (err) {
-              console.error('Error clearing legacy abono_image_url', err);
-            }
-          }
+        if (!listRes.ok) throw new Error(`No se pudieron consultar los comprobantes (HTTP ${listRes.status}).`);
+        const list = await listRes.json();
+        if (!Array.isArray(list)) throw new Error("Respuesta de comprobantes inválida.");
+        if (list.length === 0) {
+          const updated = await api.updateOrder(order.code, {
+            abono_image_url: "",
+            ...(uniformOrder ? { uniform_revision: uniformRevisionRef.current } : {}),
+          });
+          if (uniformOrder) uniformRevisionRef.current = updated.uniform_revision;
+          if (updated.auto_status_changed) setForm(f => ({ ...f, status: updated.status }));
+          onNotify?.('Comprobante principal limpiado', 'info');
+          onUpdated?.(updated);
+        } else if (onUpdated) {
+          const refreshed = (await api.listOrders()).find(item => item.code === order.code);
+          if (!refreshed) throw new Error("No se pudo actualizar el pedido.");
+          onUpdated(refreshed);
         }
-      } catch (err) {
-        console.error('Error checking receipts after delete', err);
       }
+    } catch (err) {
+      setError(err.message || "No se pudo eliminar el comprobante.");
+      onNotify?.(err.message || "No se pudo eliminar el comprobante.", 'error');
+    } finally {
+      setDeletingAbono(false);
     }
   }
 
@@ -709,7 +766,7 @@ export default function NewOrderModal({
       return;
     }
     
-    if (!isValid || (editMode && !isDirty) || loading) return;
+    if (!isValid || uniformInvalid || (editMode && !isDirty) || loading) return;
 
     // Validación: no permitir fechas anteriores a hoy
     if (isDueInvalid) {
@@ -720,6 +777,18 @@ export default function NewOrderModal({
     }
 
     setLoading(true);
+    if (uniformLineChanges && ["diseño", "producción"].includes(originalOrder.status)) {
+      const confirmed = await showConfirm({
+        title: "Modificar prendas en producción",
+        message: "Este pedido ya está en diseño o producción. ¿Confirmas los cambios de ítems?",
+        confirmText: "Confirmar cambios",
+        type: "warning",
+      });
+      if (!confirmed) {
+        setLoading(false);
+        return;
+      }
+    }
     setError("");
 
     // Normaliza el status para que siempre sea el esperado
@@ -747,7 +816,8 @@ export default function NewOrderModal({
       due_date: normalizeDate(item.due_date),
       quantity: Number(item.quantity) || 1,
       price: Number(item.price) || 0,
-      paid_amount: Number(item.paid_amount) || 0
+      paid_amount: Number(item.paid_amount) || 0,
+      ...(uniformOrder && item.uniform_variant ? { uniform_variant: item.uniform_variant } : {})
     }));
     
     const payload = {
@@ -758,6 +828,12 @@ export default function NewOrderModal({
       abono_image_url: (form.abono_images && form.abono_images.length) ? (form.abono_images[0]?.url || form.abono_images[0]) : undefined,
       items: payloadItems
     };
+    if (uniformOrder) {
+      payload.uniform_revision = uniformRevisionRef.current;
+      if (uniformLineChanges && ["diseño", "producción"].includes(originalOrder.status)) {
+        payload.uniform_edit_confirmed = true;
+      }
+    }
     
     console.log('📤 [DEBUG] Payload items enviados:', payloadItems);
     console.log('📤 [DEBUG] Payload completo:', payload);
@@ -882,10 +958,9 @@ export default function NewOrderModal({
   if (!open) return null;
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-900/40 p-4 overflow-y-auto">
-      <div className="min-h-full flex items-center justify-center py-8">
-  <div className="w-full max-w-3xl rounded-2xl border border-slate-200 bg-white shadow-xl max-h-[90vh] overflow-y-auto">
-          <div className="p-5">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-3">
+  <div className="flex max-h-[calc(100dvh-1.5rem)] w-full max-w-5xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xl">
+          <div className="shrink-0 px-5 pt-4">
         {/* Header estable con badge del código en modo edición */}
         <div className="mb-4 flex flex-wrap items-center gap-3">
           <h3 className="text-lg font-semibold">
@@ -897,8 +972,10 @@ export default function NewOrderModal({
             </span>
           )}
         </div>
+          </div>
 
-  <form onSubmit={handleSubmit} className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+  <form onSubmit={handleSubmit} className="flex min-h-0 flex-1 flex-col">
+          <div className="grid min-h-0 flex-1 grid-cols-1 gap-4 overflow-y-auto p-5 sm:grid-cols-2">
           {/* 1a fila */}
           <label className="text-sm">
             Proyecto
@@ -978,10 +1055,19 @@ export default function NewOrderModal({
 
           {/* Ítems del pedido */}
           <div className="col-span-full">
-            <OrderItemsEditor
+            {uniformOrder ? (
+              <UniformOrderItemsEditor
+                items={items}
+                originalItems={originalOrder.items}
+                catalog={uniformCatalog}
+                catalogError={catalogError}
+                editable={["pre-pedido", "recibido", "diseño", "producción"].includes(originalOrder.status)}
+                onItemsChange={setItems}
+                onRefreshCatalog={refreshUniformCatalog}
+              />
+            ) : <OrderItemsEditor
               items={items}
               editMode={editMode}
-              lockedLines={uniformOrder}
               manualEntryItemId={manualEntryItemId}
               onManualEntryCleared={() => setManualEntryItemId(null)}
               handleAdd={() => {
@@ -1038,7 +1124,7 @@ export default function NewOrderModal({
                   return item;
                 }));
               }}
-            />
+            />}
           </div>
 
           {/* Comprobantes con Drag & Drop + Paste */}
@@ -1187,7 +1273,7 @@ export default function NewOrderModal({
                 <Calculator className="w-5 h-5 mr-2 text-blue-600" />
                 Resumen financiero
               </h3>
-              <div className="grid grid-cols-3 gap-6">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3 sm:gap-6">
                 <div className="text-center">
                   <div className="bg-white rounded-lg p-4 shadow-sm">
                     <Tag className="w-6 h-6 text-green-500 mx-auto mb-2" />
@@ -1234,10 +1320,13 @@ export default function NewOrderModal({
 
           
 
-          <div className="col-span-full flex items-center gap-3">
+          {error && <p role="alert" className="col-span-full text-sm text-rose-600">{error}</p>}
+          {uniformInvalid && <p role="alert" className="col-span-full text-sm text-rose-600">Revisa las cantidades y los abonos antes de guardar.</p>}
+          </div>
+          <div className="flex shrink-0 flex-wrap items-center gap-3 border-t bg-white px-5 py-3">
             <button
-              disabled={loading || (editMode && !isDirty) || !isValid}
-              aria-disabled={loading || (editMode && !isDirty) || !isValid}
+              disabled={loading || deletingAbono || (editMode && !isDirty) || !isValid || uniformInvalid}
+              aria-disabled={loading || deletingAbono || (editMode && !isDirty) || !isValid || uniformInvalid}
               title={
                 !isValid
                   ? "Completa los campos requeridos"
@@ -1259,7 +1348,6 @@ export default function NewOrderModal({
               Cancelar
             </button>
             {loading && <span className="text-sm text-slate-500">Guardando…</span>}
-            {error && <span className="text-sm text-rose-600">{error}</span>}
             {isDueInvalid && (
               <span className="text-xs text-amber-600">Advertencia: la fecha de compromiso es anterior a hoy.</span>
             )}
@@ -1268,9 +1356,7 @@ export default function NewOrderModal({
             )}
           </div>
         </form>
-          </div>
         </div>
-      </div>
 
       {/* Toast notification dentro del overlay */}
       {toastMessage && (

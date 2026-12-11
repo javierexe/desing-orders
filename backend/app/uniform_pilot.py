@@ -44,13 +44,16 @@ class OrderConfirmation(BaseModel):
     total_price: int
 
 
-def available_variants(db: Session) -> dict[str, CatalogVariant]:
-    products = db.query(Producto).filter(
+def available_variants(db: Session, lock: bool = False, skus: set[str] | None = None) -> dict[str, CatalogVariant]:
+    query = db.query(Producto).filter(
         Producto.activo.is_(True),
         Producto.requiere_cotizacion.is_(False),
         Producto.precio_base > 0,
         Producto.codigo.is_not(None),
-    ).order_by(Producto.nombre, Producto.codigo).all()
+    ).order_by(Producto.nombre, Producto.codigo)
+    if skus is not None:
+        query = query.filter(Producto.codigo.in_(skus))
+    products = (query.with_for_update() if lock else query).all()
 
     variants = {}
     for product in products:
@@ -66,6 +69,35 @@ def available_variants(db: Session) -> dict[str, CatalogVariant]:
                 unit_price=product.precio_base,
             )
     return variants
+
+
+def uniform_revision(order: Order) -> str | None:
+    if not any(item.uniform_variant is not None for item in order.items):
+        return None
+    snapshot = {
+        "status": order.status,
+        "client_name": order.client_name,
+        "title": order.title,
+        "description": order.description,
+        "delivery_method": order.delivery_method,
+        "due_date": order.due_date.isoformat() if order.due_date else None,
+        "delivered_date": order.delivered_date.isoformat() if order.delivered_date else None,
+        "ready_date": order.ready_date.isoformat() if order.ready_date else None,
+        "abono_image_url": order.abono_image_url,
+        "items": [
+            {
+                "id": item.id,
+                "description": item.description,
+                "quantity": item.quantity,
+                "price": item.price,
+                "paid_amount": item.paid_amount,
+                "due_date": item.due_date.isoformat() if item.due_date else None,
+                "uniform_variant": item.uniform_variant,
+            }
+            for item in sorted(order.items, key=lambda item: item.id)
+        ],
+    }
+    return sha256(json.dumps(snapshot, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
 
 @router.get("/catalog", response_model=list[CatalogVariant])

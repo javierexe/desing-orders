@@ -99,7 +99,8 @@ def test_pilot_routes_are_absent_when_disabled():
     subprocess.run(
         [sys.executable, "-c", (
             "from backend.app.main import app; "
-            "assert not any(r.path.startswith('/uniform-pilot/') for r in app.routes)"
+            "assert not any(r.path.startswith('/uniform-pilot/') for r in app.routes); "
+            "assert any(r.path == '/uniform-catalog' for r in app.routes)"
         )],
         env=env, check=True, capture_output=True, text=True,
     )
@@ -120,6 +121,7 @@ def test_staff_workflows_and_anonymous_pilot(internal_client, monkeypatch):
     monkeypatch.setattr(abono_image, "get_supabase_storage", lambda: storage)
     monkeypatch.setattr(abono_receipts, "get_supabase_storage", lambda: storage)
     assert internal_client.get("/health").status_code == 200
+    assert internal_client.get("/uniform-catalog", headers=STAFF).json()[0]["sku"] == "SYN-M"
     assert internal_client.get("/uniform-pilot/catalog").json()[0]["sku"] == "SYN-M"
     pilot = internal_client.post("/uniform-pilot/orders", json={
         "request_id": str(uuid4()), "name": "Cliente Demo", "phone": "+56911112222",
@@ -127,8 +129,11 @@ def test_staff_workflows_and_anonymous_pilot(internal_client, monkeypatch):
     })
     assert pilot.status_code == 201
     code = pilot.json()["code"]
-    assert internal_client.get("/orders", headers=STAFF).json()[0]["code"] == code
-    assert internal_client.patch(f"/orders/{code}", headers=STAFF, json={"status": "diseño"}).status_code == 200
+    staff_order = internal_client.get("/orders", headers=STAFF).json()[0]
+    assert staff_order["code"] == code
+    assert internal_client.patch(f"/orders/{code}", headers=STAFF, json={
+        "status": "diseño", "uniform_revision": staff_order["uniform_revision"],
+    }).status_code == 200
     assert internal_client.post("/clientes", headers=STAFF, json={"nombre": "Cliente Demo"}).status_code == 201
     assert internal_client.get("/clientes", headers=STAFF).status_code == 200
     assert internal_client.post("/categorias", headers=STAFF, json={"nombre": "Demo"}).status_code == 201
