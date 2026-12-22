@@ -30,7 +30,7 @@ make frontend # Vite on :5173
 - **Migrations**: Manual scripts in `backend/migrate_*.py` (not automated framework)
 - **Schema**: `backend/app/models.py` defines SQLAlchemy models
 - **Connection**: Requires `backend/.env` with `DATABASE_URL` (Neon PostgreSQL)
-- **File Storage**: Supabase Storage for receipts (requires `SUPABASE_URL` + `SUPABASE_ANON_KEY`)
+- **File Storage**: Supabase Storage for receipts; see [staff receipt setup](../SUPABASE_SETUP.md)
 
 ### Frontend API Communication
 - `frontend/src/lib/api.js`: Centralized HTTP client with proxy support
@@ -51,10 +51,9 @@ make frontend # Vite on :5173
 - **Currency**: Chilean Pesos (CLP) - business operates in Chile
 
 ### File Upload Strategy
-- Receipt uploads go through dedicated endpoints (`/abono-receipts/`)
-- **Storage**: Supabase Storage (primary) with local fallback (`backend/uploads/comprobantes/`)
-- Files stored with auto-generated UUIDs, original filename preserved in DB
-- `storage_key` field tracks Supabase path for deletion
+- Receipt uploads use `/upload-abono-image`, then `/orders/{code}/receipts` links the object.
+- **Storage**: Private Supabase Storage using the current staff token, with no local fallback.
+- `storage_key` tracks the Supabase object for signed preview and deletion.
 
 ## Testing & Configuration
 
@@ -68,5 +67,4 @@ make frontend # Vite on :5173
 2. **Status sync issues**: Check status normalization in `kanbanHelpers.js`
 3. **CORS errors**: Ensure frontend URL is in `main.py` allowed origins
 4. **Migration failures**: Run individual `migrate_*.py` scripts manually
-5. **File upload errors**: Check Supabase config or `backend/uploads/` permissions
-6. **Supabase setup**: Verify `SUPABASE_URL` and `SUPABASE_ANON_KEY` in `.env`, bucket `order-receipts` exists
+5. **File upload errors**: Check the configured bucket, staff allowlists, and Storage RLS policies.

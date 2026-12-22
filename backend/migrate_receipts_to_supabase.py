@@ -28,8 +28,8 @@ def migrate_receipts():
     print("🔄 MIGRACIÓN DE COMPROBANTES A SUPABASE STORAGE")
     print("="*80 + "\n")
     
+    storage = get_supabase_storage(os.getenv("RECEIPT_STAFF_ACCESS_TOKEN", ""))
     db = SessionLocal()
-    storage = get_supabase_storage()
     
     try:
         # Buscar todos los receipts con URLs locales

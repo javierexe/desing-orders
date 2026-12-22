@@ -15,7 +15,7 @@ def test_upload():
     print("🔍 Probando subida a Supabase Storage...")
     
     try:
-        storage = get_supabase_storage()
+        storage = get_supabase_storage(os.getenv("RECEIPT_STAFF_ACCESS_TOKEN", ""))
         print(f"✅ Storage inicializado")
         print(f"🪣 Bucket: {storage.bucket_name}")
         print(f"🌐 URL: {storage.url}")

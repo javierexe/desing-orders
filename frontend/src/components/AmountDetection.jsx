@@ -13,8 +13,8 @@ const AmountDetection = ({
   selectedItemId,
   onItemSelected,
   onAmountDetected, 
-  onCancel,
-  onSkipFile, // Nueva prop para omitir archivo sin subir
+  onSkipFile,
+  uploading,
   isVisible = true 
 }) => {
   const { showAlert } = useConfirmDialog();
@@ -23,6 +23,7 @@ const AmountDetection = ({
   const [error, setError] = useState(null);
   const [showDetails, setShowDetails] = useState(false);
   const [hasStarted, setHasStarted] = useState(false);
+  const hasAmount = Number(detectionResult?.amount) > 0;
 
   // Iniciar análisis automáticamente al montar el componente
   useEffect(() => {
@@ -42,12 +43,13 @@ const AmountDetection = ({
     setError(null);
     setHasStarted(true);
 
+    let timeout;
     try {
       console.log('🎯 AmountDetection: Starting analysis for:', file.name || 'pasted image');
       
       // Timeout para evitar que se cuelgue indefinidamente
       const timeoutPromise = new Promise((_, reject) => {
-        setTimeout(() => reject(new Error('Análisis OCR timeout (45s)')), 45000);
+        timeout = setTimeout(() => reject(new Error('Análisis OCR timeout (45s)')), 45000);
       });
 
       // Extraer texto usando OCR con timeout
@@ -56,20 +58,17 @@ const AmountDetection = ({
         timeoutPromise
       ]);
       
-      console.log('🔍 AmountDetection: OCR result:', ocrResult);
-      
       if (!ocrResult.success) {
         throw new Error(ocrResult.error || 'Error en análisis OCR');
       }
 
       // Usar parser frontend para detectar montos
       const amountResult = detectMostLikelyAmount(ocrResult.text);
-      console.log('🔄 AmountDetection: Frontend detection result:', amountResult);
       
       setDetectionResult({
-        amount: amountResult.amount,
-        confidence: amountResult.confidence,
-        allMatches: amountResult.allMatches,
+        amount: amountResult?.amount ?? null,
+        confidence: amountResult?.confidence ?? 0,
+        allMatches: amountResult?.allMatches ?? [],
         ocrText: ocrResult.text
       });
 
@@ -77,6 +76,7 @@ const AmountDetection = ({
       console.error('❌ AmountDetection: Error in analysis:', err);
       setError(err.message || 'Error al analizar la imagen');
     } finally {
+      clearTimeout(timeout);
       setIsAnalyzing(false);
     }
   };
@@ -94,8 +94,7 @@ const AmountDetection = ({
       return;
     }
     
-    // Permitir aceptar incluso si el monto es 0 (detección fallida)
-    if (detectionResult?.amount !== undefined) {
+    if (hasAmount) {
       onAmountDetected(detectionResult.amount, selectedItemId);
     }
   };
@@ -104,12 +103,7 @@ const AmountDetection = ({
    * Rechaza el resultado y permite entrada manual
    */
   const rejectAmount = () => {
-    // Cargar archivo sin monto automático, dejar entrada manual
-    if (onAmountDetected) {
-      onAmountDetected(null, selectedItemId, 'manual'); // Indicar modo manual
-    }
-    // Llamar onCancel para cerrar componente y mostrar entrada manual
-    onCancel();
+    onAmountDetected(null, selectedItemId, 'manual');
   };
 
   /**
@@ -187,16 +181,10 @@ const AmountDetection = ({
             <button
               type="button"
               onClick={startAnalysis}
+              disabled={uploading}
               className="px-3 py-1 bg-red-100 text-red-700 rounded text-sm hover:bg-red-200 transition-colors"
             >
               Reintentar
-            </button>
-            <button
-              type="button"
-              onClick={rejectAmount}
-              className="px-3 py-1 bg-gray-100 text-gray-700 rounded text-sm hover:bg-gray-200 transition-colors"
-            >
-              Entrada Manual
             </button>
           </div>
         </div>
@@ -205,6 +193,7 @@ const AmountDetection = ({
       {/* Resultado exitoso */}
       {detectionResult && !error && (
         <div className="space-y-4">
+          {hasAmount ? (
           <div className={`${getConfidenceStyles(detectionResult.confidence).bg} ${getConfidenceStyles(detectionResult.confidence).border} border rounded-lg p-4`}>
             <div className="flex items-center space-x-2 mb-3">
               <CheckCircle className={`w-5 h-5 ${getConfidenceStyles(detectionResult.confidence).icon}`} />
@@ -226,6 +215,7 @@ const AmountDetection = ({
                 ¿A qué item corresponde este abono?
               </label>
               <select
+                disabled={uploading}
                 value={selectedItemId || ''}
                 onChange={(e) => {
                   const newValue = e.target.value || null;
@@ -254,29 +244,25 @@ const AmountDetection = ({
               <button
                 type="button"
                 onClick={confirmAmount}
+                disabled={uploading}
                 className="px-4 py-2 bg-green-600 text-white rounded-lg hover:bg-green-700 transition-colors flex items-center space-x-2"
               >
                 <CheckCircle className="w-4 h-4" />
                 <span>Usar este monto</span>
               </button>
-              <button
-                type="button"
-                onClick={rejectAmount}
-                className="px-4 py-2 bg-gray-100 text-gray-700 rounded-lg hover:bg-gray-200 transition-colors"
-              >
-                Corregir manualmente
-              </button>
-              {onSkipFile && (
-                <button
-                  type="button"
-                  onClick={onSkipFile}
-                  className="px-3 py-2 bg-red-100 text-red-700 rounded-lg hover:bg-red-200 transition-colors text-sm"
-                >
-                  Omitir archivo
-                </button>
-              )}
             </div>
           </div>
+          ) : (
+            <div role="status" className="rounded-lg border border-amber-200 bg-amber-50 p-4">
+              <div className="mb-1 flex items-center space-x-2">
+                <XCircle className="h-5 w-5 text-amber-600" />
+                <h4 className="font-medium text-amber-800">No se detectó un monto</h4>
+              </div>
+              <p className="text-sm text-amber-700">
+                Adjunta el comprobante sin aplicar monto e ingresa el abono manualmente en el ítem.
+              </p>
+            </div>
+          )}
 
           {/* Detalles técnicos (colapsible) */}
           <div className="border-t border-gray-200 pt-4">
@@ -317,6 +303,16 @@ const AmountDetection = ({
           </div>
         </div>
       )}
+      <div className="mt-4 flex flex-wrap gap-3">
+        <button type="button" onClick={rejectAmount} disabled={uploading}
+          className="rounded-lg bg-gray-100 px-4 py-2 text-sm text-gray-700 hover:bg-gray-200 disabled:opacity-50">
+          Adjuntar sin aplicar monto
+        </button>
+        <button type="button" onClick={onSkipFile} disabled={uploading}
+          className="rounded-lg bg-red-100 px-3 py-2 text-sm text-red-700 hover:bg-red-200 disabled:opacity-50">
+          Omitir archivo
+        </button>
+      </div>
     </div>
   );
 };

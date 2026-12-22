@@ -157,12 +157,11 @@ const KanbanCard = React.memo(function KanbanCard({
             aria-label="Ver comprobante"
             onClick={(e) => {
               e.stopPropagation();
-              // Usar abono_image_url si existe, sino el primer receipt
-              const imageUrl = order.abono_image_url || (order.receipts && order.receipts[0]?.url);
-              console.log('👁️ KanbanCard: Abriendo comprobante:', imageUrl);
+              const receipt = order.receipts?.find(item => item.url === order.abono_image_url) ?? order.receipts?.[0];
+              const imageUrl = receipt?.url || order.abono_image_url;
               if (imageUrl) {
                 window.dispatchEvent(new CustomEvent('open-comprobante-preview', { 
-                  detail: { url: imageUrl } 
+                  detail: { url: imageUrl, storageKey: receipt?.storage_key }
                 }));
               }
             }}

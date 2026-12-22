@@ -12,27 +12,14 @@ def test_supabase_config():
     print("🔍 Testing Supabase Storage Configuration...")
     
     try:
-        storage = get_supabase_storage()
+        storage = get_supabase_storage(os.getenv("RECEIPT_STAFF_ACCESS_TOKEN", ""))
         print(f"✅ Supabase client initialized")
         print(f"🪣 Bucket name: {storage.bucket_name}")
         print(f"🌐 Supabase URL: {storage.url}")
         
-        # Intentar listar buckets disponibles
-        try:
-            response = storage.client.storage.list_buckets()
-            print(f"📋 Available buckets: {[b.name for b in response]}")
-            
-            # Verificar si nuestro bucket existe
-            if storage.bucket_name in [b.name for b in response]:
-                print(f"✅ Bucket '{storage.bucket_name}' exists")
-            else:
-                print(f"❌ Bucket '{storage.bucket_name}' NOT FOUND")
-                print("💡 Available buckets:")
-                for bucket in response:
-                    print(f"   - {bucket.name}")
-        
-        except Exception as e:
-            print(f"❌ Error listing buckets: {e}")
+        with storage.bucket() as bucket:
+            bucket.list("comprobantes", {"limit": 1})
+        print("✅ Staff token can list the configured receipt folder")
             
     except Exception as e:
         print(f"❌ Error initializing Supabase: {e}")

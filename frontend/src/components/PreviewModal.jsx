@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
+import { authenticatedFetch } from '../lib/api';
 
 export default function PreviewModal() {
   const [open, setOpen] = useState(false);
@@ -8,66 +9,71 @@ export default function PreviewModal() {
   const [url, setUrl] = useState('');
   const [imgSize, setImgSize] = useState({ width: 0, height: 0 });
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState(false);
   const containerRef = useRef(null);
   const closeBtnRef = useRef(null);
   const previousActiveRef = useRef(null);
+  const requestRef = useRef(null);
+  const detailRef = useRef(null);
+
+  // Signed URLs expire, so every open or retry requests a fresh one.
+  async function load(detail) {
+    const { url: originalUrl, storageKey } = detail;
+    requestRef.current?.abort();
+    const controller = new AbortController();
+    requestRef.current = controller;
+    setUrl('');
+    setError(false);
+    setLoading(true);
+    try {
+      let nextUrl = originalUrl;
+      if (storageKey) {
+        const res = await authenticatedFetch(`/api/receipt-image?${new URLSearchParams({ storage_key: storageKey })}`,
+          { signal: controller.signal });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        nextUrl = (await res.json()).url;
+        if (!nextUrl) throw new Error("URL de comprobante inválida.");
+      } else if (nextUrl.startsWith("/") && !nextUrl.startsWith("/api/")) {
+        nextUrl = `/api${nextUrl}`;
+      }
+      if (!controller.signal.aborted) setUrl(nextUrl);
+    } catch {
+      if (!controller.signal.aborted) showImageError();
+    }
+  }
 
   useEffect(() => {
     function handler(e) {
-      const u = e?.detail?.url;
-      if (!u) return;
-      
-      console.log('🖼️ PreviewModal: Abriendo imagen:', u);
-      
-      // Normalizar URL: solo añadir /api a URLs locales, no a URLs completas
-      let final = u;
-      if (typeof u === "string") {
-        if (u.startsWith("http://") || u.startsWith("https://")) {
-          final = u; // URL completa, usar tal como está
-        } else if (u.startsWith("/api")) {
-          final = u; // Ya tiene /api
-        } else if (u.startsWith("/")) {
-          final = `/api${u}`; // URL local, añadir /api
-        }
-      }
-      
-      console.log('🔗 PreviewModal: URL final:', final);
-      
-      setUrl(final);
+      const detail = e.detail || {};
+      if (!detail.url && !detail.storageKey) return;
+      detailRef.current = detail;
       setClosing(false);
-      setLoading(true);
       // keep reference to previously focused element
       previousActiveRef.current = document.activeElement;
       // open immediately to show loader
       setImgSize({ width: Math.round(window.innerWidth * 0.25), height: Math.round(window.innerHeight * 0.25) });
       setOpen(true);
-
-      // preload image to get natural size
-      const img = new Image();
-      img.src = encodeURI(final);
-      img.onload = () => {
-        const maxW = Math.round(window.innerWidth * 0.55); // Reducido de 0.9 a 0.55 (60% menos)
-        const maxH = Math.round(window.innerHeight * 0.55); // Reducido de 0.9 a 0.55 (60% menos)
-        let w = img.naturalWidth;
-        let h = img.naturalHeight;
-        const ratio = Math.min(1, maxW / w, maxH / h);
-        w = Math.round(w * ratio);
-        h = Math.round(h * ratio);
-        setImgSize({ width: w, height: h });
-        setLoading(false);
-        // focus the close button for accessibility
-        setTimeout(() => closeBtnRef.current?.focus(), 10);
-      };
-      img.onerror = () => {
-        console.error('Error loading image:', final);
-        setImgSize({ width: Math.round(window.innerWidth * 0.5), height: Math.round(window.innerHeight * 0.5) });
-        setLoading(false);
-        setTimeout(() => closeBtnRef.current?.focus(), 10);
-      };
+      load(detail);
     }
     window.addEventListener('open-comprobante-preview', handler);
-    return () => window.removeEventListener('open-comprobante-preview', handler);
+    return () => {
+      window.removeEventListener('open-comprobante-preview', handler);
+      requestRef.current?.abort();
+    };
   }, []);
+
+  function showImageError() {
+    setError(true);
+    setLoading(false);
+    closeBtnRef.current?.focus();
+  }
+
+  function sizeImage({ currentTarget: img }) {
+    const ratio = Math.min(1, window.innerWidth * 0.55 / img.naturalWidth, window.innerHeight * 0.55 / img.naturalHeight);
+    setImgSize({ width: Math.round(img.naturalWidth * ratio), height: Math.round(img.naturalHeight * ratio) });
+    setLoading(false);
+    closeBtnRef.current?.focus();
+  }
 
   // key handlers (Escape to close, Tab trap)
   useEffect(() => {
@@ -102,6 +108,7 @@ export default function PreviewModal() {
   }, [open]);
 
   function doClose() {
+    requestRef.current?.abort();
     setClosing(true);
     setTimeout(() => {
       setOpen(false);
@@ -141,7 +148,7 @@ export default function PreviewModal() {
         </div>
 
         <div className="w-full h-full flex items-center justify-center bg-gray-50">{/* Cambio de bg-white a bg-gray-50 */}
-          {loading ? (
+          {loading && (
             <div className="flex flex-col items-center gap-3" role="status" aria-live="polite">
               <svg className="animate-spin h-12 w-12 text-sky-600" viewBox="0 0 24 24" aria-hidden="true">
                 <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" fill="none"></circle>
@@ -149,8 +156,19 @@ export default function PreviewModal() {
               </svg>
               <div className="text-sm text-slate-600">Cargando imagen…</div>
             </div>
-          ) : (
-            <img src={encodeURI(url)} alt="preview" className="max-h-full max-w-full object-contain" />
+          )}
+          {error && (
+            <div className="flex flex-col items-center gap-3 p-4">
+              <p role="alert" className="text-sm text-rose-700">No se pudo abrir el comprobante.</p>
+              <button type="button" onClick={() => load(detailRef.current)}
+                className="rounded bg-sky-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-sky-700">
+                Reintentar
+              </button>
+            </div>
+          )}
+          {url && !error && (
+            <img src={url} alt="Comprobante de abono" onLoad={sizeImage} onError={showImageError}
+              referrerPolicy="no-referrer" className={`max-h-full max-w-full object-contain ${loading ? "hidden" : ""}`} />
           )}
         </div>
       </div>

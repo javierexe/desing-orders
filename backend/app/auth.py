@@ -47,3 +47,12 @@ async def require_staff(
     if user_id not in allowed:
         raise HTTPException(403, "Usuario sin acceso")
     return user_id
+
+
+def staff_access_token(
+    _: str = Depends(require_staff),
+    credentials: HTTPAuthorizationCredentials | None = Depends(bearer),
+) -> str:
+    if not credentials:
+        raise HTTPException(401, "Se requiere una sesión válida", headers={"WWW-Authenticate": "Bearer"})
+    return credentials.credentials

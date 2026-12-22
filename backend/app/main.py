@@ -190,7 +190,7 @@ def create_order(payload: schemas.OrderCreate, db: Session = Depends(get_db)):
     totals = calculate_order_totals(order)
     
     # Map receipts
-    receipts = [schemas.OrderReceiptOut(id=r.id, url=r.url, filename=r.filename, uploaded_at=r.uploaded_at) for r in getattr(order, "receipts", [])]
+    receipts = [schemas.OrderReceiptOut(id=r.id, url=r.url, filename=r.filename, storage_key=r.storage_key, uploaded_at=r.uploaded_at) for r in getattr(order, "receipts", [])]
     # Construir response manualmente
     return schemas.OrderOut(
         id=order.id,
@@ -467,7 +467,7 @@ def update_order(
         db.refresh(order)
     
     # Construir response manualmente
-    receipts = [schemas.OrderReceiptOut(id=r.id, url=r.url, filename=r.filename, uploaded_at=r.uploaded_at) for r in getattr(order, "receipts", [])]
+    receipts = [schemas.OrderReceiptOut(id=r.id, url=r.url, filename=r.filename, storage_key=r.storage_key, uploaded_at=r.uploaded_at) for r in getattr(order, "receipts", [])]
     return schemas.OrderOut(
         id=order.id,
         code=order.code,
@@ -528,7 +528,7 @@ def auto_settle_order(code: str, payload: Optional[schemas.UniformRevision] = Bo
     
     # Calcular totales y construir response
     totals = calculate_order_totals(order)
-    receipts = [schemas.OrderReceiptOut(id=r.id, url=r.url, filename=r.filename, uploaded_at=r.uploaded_at) for r in getattr(order, "receipts", [])]
+    receipts = [schemas.OrderReceiptOut(id=r.id, url=r.url, filename=r.filename, storage_key=r.storage_key, uploaded_at=r.uploaded_at) for r in getattr(order, "receipts", [])]
     
     return schemas.OrderOut(
         id=order.id,

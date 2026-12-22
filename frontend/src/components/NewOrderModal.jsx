@@ -120,7 +120,6 @@ export default function NewOrderModal({
   const [uploading, setUploading] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
-  const [imgLoadError, setImgLoadError] = useState(false);
   const [deletingAbono, setDeletingAbono] = useState(false);
   const [previewOpen, setPreviewOpen] = useState(false);
   const [isDragOver, setIsDragOver] = useState(false);
@@ -128,13 +127,14 @@ export default function NewOrderModal({
   
   // Estados para detección automática de montos
   const [pendingFiles, setPendingFiles] = useState([]); // Archivos esperando análisis OCR
-  const [showAmountDetection, setShowAmountDetection] = useState(false);
-  const [currentFileForDetection, setCurrentFileForDetection] = useState(null);
+  const currentFileForDetection = pendingFiles[0];
+  const [uploadRetry, setUploadRetry] = useState(null);
+  const uploadInFlight = useRef(false);
+  const [receiptLinkSave, setReceiptLinkSave] = useState(null);
   const [selectedItemId, setSelectedItemId] = useState(null); // Item seleccionado para vincular comprobante
   const [manualEntryItemId, setManualEntryItemId] = useState(null); // Item que necesita entrada manual con efecto visual
   
   const dropzoneRef = useRef(null);
-  const uploadedFilesRef = useRef([]); // Ref para almacenar archivos subidos inmediatamente
 
   // Guardamos el estado inicial para dirty-check
   const initialFormRef = useRef(form);
@@ -188,13 +188,7 @@ export default function NewOrderModal({
   }, [open, uniformOrder, order?.code]);
 
   useEffect(() => {
-    if (!open) {
-      // Limpiar ref al cerrar
-      uploadedFilesRef.current = [];
-      return;
-    }
-    // Limpiar ref al abrir
-    uploadedFilesRef.current = [];
+    if (!open) return;
     if (editMode && order) {
       initialOrderRef.current = order;
       uniformRevisionRef.current = order.uniform_revision;
@@ -262,9 +256,9 @@ export default function NewOrderModal({
     // Limpiar estados de detección al abrir modal
     setSelectedItemId(null);
     setManualEntryItemId(null);
-    setShowAmountDetection(false);
-    setCurrentFileForDetection(null);
+    setUploadRetry(null);
     setPendingFiles([]);
+    setReceiptLinkSave(null);
     
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, editMode, order?.code]);
@@ -293,7 +287,9 @@ export default function NewOrderModal({
     return () => {
       document.removeEventListener('paste', handleGlobalPaste);
     };
-  }, [open]);
+  // The paste handlers read the current receipt queue and save state.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, currentFileForDetection, loading, receiptLinkSave]);
 
   // Cuando se agregan o cambian ítems, ajustar la fecha compromiso del pedido
   useEffect(() => {
@@ -306,25 +302,6 @@ export default function NewOrderModal({
       }
     }
   }, [items]);
-
-  // Precarga la primera imagen del comprobante para detectar errores de carga
-  useEffect(() => {
-    const first = (form.abono_images && form.abono_images.length) ? (form.abono_images[0]?.url || form.abono_images[0]) : null;
-    if (!first) {
-      setImgLoadError(false);
-      return;
-    }
-    const img = new Image();
-    img.src = encodeURI(normalizeServerUrl(first));
-    img.onload = () => setImgLoadError(false);
-    img.onerror = () => setImgLoadError(true);
-    return () => {
-      img.onload = null;
-      img.onerror = null;
-    };
-  }, [form.abono_images]);
-
-  const displayedFileName = (form.abono_images && form.abono_images.length) ? getFileNameFromUrl(form.abono_images[0]?.url || form.abono_images[0]) : "";
 
   const isDirty = useMemo(
     () => JSON.stringify({ form, items }) !== JSON.stringify({ form: initialFormRef.current, items: editMode && originalOrder ? (originalOrder.items ?? []) : [] }),
@@ -521,234 +498,102 @@ export default function NewOrderModal({
     }
   };
 
-  // Función para detectar si un archivo es una imagen
-  const isImageFile = (file) => {
-    return file && file.type && file.type.startsWith('image/');
+  const handleFileUpload = (files) => {
+    if (loading || receiptLinkSave || currentFileForDetection) return;
+    const images = files.filter(file => file.type.startsWith("image/"));
+    if (images.length < files.length) showToast("Solo se permiten imágenes.", "error");
+    setPendingFiles(images);
   };
 
-  // Función para interceptar archivos de imagen y ofrecer detección de montos
-  const handleFileUpload = async (newFiles) => {
-    console.log('📁 handleFileUpload called with:', newFiles);
-    
-    const imageFiles = newFiles.filter(isImageFile);
-    const nonImageFiles = newFiles.filter(f => !isImageFile(f));
-    
-    console.log('🖼️ Image files:', imageFiles.length);
-    console.log('📄 Non-image files:', nonImageFiles.length);
-
-    // Subir archivos no-imagen normalmente (sin OCR)
-    if (nonImageFiles.length > 0) {
-      console.log('⬆️ Uploading non-image files...');
-      await processFiles(nonImageFiles);
-    }
-
-    if (imageFiles.length > 0) {
-      console.log('🔍 Processing image files for OCR...');
-      // Si solo hay una imagen, mostrar detección directamente (sin subir primero)
-      if (imageFiles.length === 1) {
-        const file = imageFiles[0];
-        console.log('📷 Single image file:', file.name);
-        
-        // Mostrar detección directamente (AmountDetection se encarga del upload)
-        setCurrentFileForDetection(file);
-        setPendingFiles([]);
-        setShowAmountDetection(true);
-        console.log('✅ AmountDetection activated for:', file.name);
-      } else {
-        // Para múltiples imágenes, hacer detección automática en todas
-        // Mostrar detección para el primer archivo, resto pendiente
-        const firstFile = imageFiles[0];
-        console.log('📷 Multiple images, processing first:', firstFile.name);
-        
-        // Configurar detección para el primer archivo, resto pendiente para procesar después
-        setCurrentFileForDetection(firstFile);
-        setPendingFiles(imageFiles.slice(1)); // Resto de archivos pendientes (aún no subidos)
-        setShowAmountDetection(true);
-        console.log('✅ AmountDetection activated for first file:', firstFile.name);
-        console.log('⏳ Pending files:', imageFiles.slice(1).map(f => f.name));
-      }
-    }
-  };
-
-  // Función para manejar cuando se detecta un monto automáticamente
-  const handleAmountDetected = async (detectedAmount, itemId, mode) => {
-    console.log('💰 NewOrderModal: Amount detected:', detectedAmount, 'for item:', itemId, 'mode:', mode);
-    
-    if (!itemId) {
-      showToast('❌ Debes seleccionar un item para vincular el comprobante', 'error');
-      return;
-    }
-
-    // Auto-transición: Si el pedido está en "pre-pedido" y se detecta un abono,
-    // cambiar automáticamente a "recibido"
-    if (form.status === "pre-pedido" && detectedAmount > 0) {
-      console.log('🔄 Auto-transición: pre-pedido → recibido (abono detectado)');
-      setForm(prev => ({ ...prev, status: "recibido" }));
-      showToast('✅ Pedido cambiado a "Recibido" automáticamente', 'info');
-    }
-
-    // Si es modo manual, subir el archivo sin aplicar monto
-    if (mode === 'manual') {
-      setManualEntryItemId(itemId);
-      // Subir el archivo actual
-      if (currentFileForDetection) {
-        await processFiles([currentFileForDetection]);
-      }
-      finishFileProcessing();
-      return;
-    }
-
-    // Aplicar el abono al item seleccionado (incluso si es $0)
-    if (detectedAmount !== undefined && detectedAmount !== null) {
-      console.log('💰 Buscando item con ID:', itemId, '| Tipo:', typeof itemId);
-      console.log('📋 Items disponibles:', items.map(i => `ID:${i.id} "${i.description}"`));
-      
-      setItems(prev => prev.map(item => {
-        if (String(item.id) === String(itemId)) {
-          const currentPaid = item.paid_amount || 0;
-          const newPaidAmount = currentPaid + detectedAmount;
-          console.log(`✅ Abono aplicado a "${item.description}": $${currentPaid} + $${detectedAmount} = $${newPaidAmount}`);
-          
-          return {
-            ...item,
-            paid_amount: newPaidAmount
-          };
-        }
-        return item;
-      }));
-      
-      const message = detectedAmount > 0 
-        ? `✅ Abono de $${detectedAmount.toLocaleString('es-CL')} aplicado`
-        : '✅ Comprobante añadido (sin monto detectado)';
-      showToast(message, 'success');
-    }
-    
-    // Subir el archivo (processFiles ya actualiza estado y ref)
-    if (currentFileForDetection) {
-      await processFiles([currentFileForDetection]);
-    }
-    
-    // Limpiar selección y continuar
-    setSelectedItemId(null);
-    finishFileProcessing();
-  };
-
-  // Función para cancelar detección y continuar con siguiente archivo
-  const handleDetectionCanceled = () => {
-    console.log('❌ Detección cancelada');
-    setSelectedItemId(null);
-    finishFileProcessing();
-  };
-
-  // Función para omitir archivo completamente (sin guardar abono)
-  const handleSkipFile = () => {
-    console.log('⏭️ NewOrderModal: Skipping file:', currentFileForDetection?.name);
-    setSelectedItemId(null);
-    finishFileProcessing();
-    showToast('📄 Archivo omitido', 'info');
-  };
-  
   const finishFileProcessing = () => {
-    // Remover archivo actual de pendientes
-    const remainingFiles = pendingFiles.filter(f => f !== currentFileForDetection);
-    setPendingFiles(remainingFiles);
-    
-    if (remainingFiles.length > 0) {
-      // Continuar con el siguiente archivo
-      const nextFile = remainingFiles[0];
-      setCurrentFileForDetection(nextFile);
-    } else {
-      // No hay más archivos, cerrar detección
-      setShowAmountDetection(false);
-      setCurrentFileForDetection(null);
-    }
+    setSelectedItemId(null);
+    setUploadRetry(null);
+    setPendingFiles(files => files.slice(1));
   };
 
-  // Función común para procesar archivos (desde drag & drop, paste o input)
-  const processFiles = async (files) => {
-    if (!files || files.length === 0) return;
-    
+  const handleAmountDetected = async (amount, itemId, mode) => {
+    if (!currentFileForDetection || uploadInFlight.current) return;
+    const manual = mode === "manual";
+    if (!manual && !items.some(item => String(item.id) === String(itemId))) {
+      showToast("Debes seleccionar un ítem para aplicar el abono.", "error");
+      return;
+    }
+
+    uploadInFlight.current = true;
     setUploading(true);
     try {
-      // Subir todos en paralelo
-      const uploads = files.map(async (file) => {
-        const formData = new FormData();
-        
-        // Manejar tanto File como Blob (para paste)
-        const fileName = file.name || `pasted_image_${Date.now()}.png`;
-        formData.append("file", file, fileName);
-        
-        // Agregar metadata del pedido si está disponible
-        if (order?.code) {
-          formData.append("order_code", order.code);
-          console.log(`📦 [processFiles] Order code: ${order.code}`);
-        }
-        // Calcular monto total abonado si hay items
-        if (items && items.length > 0) {
-          const totalPaid = items.reduce((sum, item) => sum + (parseInt(item.paid_amount) || 0), 0);
-          if (totalPaid > 0) {
-            formData.append("amount", totalPaid.toString());
-            console.log(`💰 [processFiles] Total paid: $${totalPaid.toLocaleString('es-CL')}`);
-          }
-        }
-        
-        console.log(`📤 [processFiles] Subiendo archivo: ${fileName}, tamaño: ${file.size} bytes`);
-        
-        const res = await authenticatedFetch("/api/upload-abono-image", {
-          method: "POST",
-          body: formData,
-        });
-        
-        console.log(`📡 [processFiles] Response status: ${res.status} ${res.statusText}`);
-        
-        if (!res.ok) {
-          const txt = await res.text();
-          console.error(`❌ [processFiles] Upload failed:`, txt);
-          let errorDetail = "Error al subir imagen a Supabase Storage";
-          try {
-            const errorJson = JSON.parse(txt);
-            errorDetail = errorJson.detail || errorDetail;
-          } catch {
-            errorDetail = txt || errorDetail;
-          }
-          throw new Error(errorDetail);
-        }
-        const data = await res.json();
-        console.log('✅ [processFiles] Upload response:', data);
-        
-        // El backend siempre devuelve Supabase ahora (no hay fallback local)
-        const result = { 
-          url: data.url, 
-          storage_key: data.storage_key, 
-          filename: getFileNameFromUrl(data.url) 
-        };
-        console.log('🏗️ [processFiles] Processed result:', result);
-        return result;
-      });
+      const body = new FormData();
+      const filename = currentFileForDetection.name || `pasted_image_${Date.now()}.png`;
+      body.append("file", currentFileForDetection, filename);
+      if (order?.code) body.append("order_code", order.code);
+      const totalPaid = items.reduce((sum, item) => sum + (Number(item.paid_amount) || 0), 0) + (manual ? 0 : amount);
+      if (totalPaid > 0) body.append("amount", String(totalPaid));
 
-      const results = await Promise.all(uploads);
-      
-      // Guardar en ref INMEDIATAMENTE para uso en handleSubmit
-      uploadedFilesRef.current = dedupeReceipts([...uploadedFilesRef.current, ...results]);
-      
-      // También actualizar el estado (puede tardar)
-      setForm((f) => {
-        const newImages = dedupeReceipts([ ...(f.abono_images || []), ...results ]);
-        return { ...f, abono_images: newImages };
-      });
-      
-      showToast(`✅ ${results.length} archivo(s) subido(s) a Supabase`, 'success');
-      return results;
+      const res = await authenticatedFetch("/api/upload-abono-image", { method: "POST", body });
+      if (!res.ok) {
+        const detail = await res.json().catch(() => null);
+        throw new Error(typeof detail?.detail === "string" ? detail.detail : `No se pudo subir el comprobante (HTTP ${res.status}).`);
+      }
+      const { url, storage_key } = await res.json();
+      if (!url || !storage_key) throw new Error("Respuesta de subida inválida.");
+
+      if (!manual && amount > 0) {
+        setItems(previous => previous.map(item => String(item.id) === String(itemId)
+          ? { ...item, paid_amount: (Number(item.paid_amount) || 0) + amount }
+          : item));
+      }
+      if (manual) setManualEntryItemId(itemId);
+      setForm(previous => ({
+        ...previous,
+        status: !manual && amount > 0 && previous.status === "pre-pedido" ? "recibido" : previous.status,
+        abono_images: dedupeReceipts([...previous.abono_images, { url, storage_key, filename }]),
+      }));
+      finishFileProcessing();
+      showToast("Comprobante adjuntado.", "success");
     } catch (err) {
-      console.error('❌ Upload error:', err);
-      const errorMsg = err.message || 'Error al subir archivos a Supabase Storage';
-      showToast(`❌ ${errorMsg}`, 'error');
-      onNotify && onNotify(errorMsg, "error");
-      return []; // Retornar array vacío en caso de error
+      const message = err.message || "No se pudo subir el comprobante.";
+      setUploadRetry({ amount, itemId, mode, message });
+      onNotify?.(message, "error");
     } finally {
+      uploadInFlight.current = false;
       setUploading(false);
     }
   };
+
+  async function linkReceipts(saved, pending) {
+    const receipts = [...(saved.receipts || [])];
+    const failed = [];
+    for (const { url, filename, storage_key } of pending) {
+      try {
+        const res = await authenticatedFetch(`/api/orders/${encodeURIComponent(saved.code)}/receipts`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ url, filename, storage_key }),
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const receipt = await res.json();
+        if (!receipt.id) throw new Error("Respuesta de comprobante inválida.");
+        if (!receipts.some(existing => existing.id === receipt.id)) receipts.push(receipt);
+      } catch (err) {
+        console.error("No se pudo vincular el comprobante:", err.message);
+        failed.push({ url, filename, storage_key });
+      }
+    }
+    const updated = { ...saved, receipts };
+    if (failed.length) {
+      setReceiptLinkSave({ saved: updated, pending: failed });
+      const message = `El pedido ${saved.code} se guardó, pero ${failed.length} comprobante(s) no se pudieron vincular. Reintenta antes de cerrar.`;
+      setError(message);
+      onNotify?.(message, "error");
+      return;
+    }
+    setReceiptLinkSave(null);
+    const message = editMode ? "Pedido editado correctamente" : "Pedido creado";
+    const autoStatus = saved.auto_status_changed ? ' (movido automáticamente a "Recibido" por tener abono)' : "";
+    onNotify?.(`${message}: ${saved.code}${autoStatus}`, "success");
+    (editMode ? onUpdated : onCreated)?.(updated);
+    onClose?.();
+  }
 
   // Toast notifications
   const showToast = (message, type = 'success') => {
@@ -760,6 +605,16 @@ export default function NewOrderModal({
 
   async function handleSubmit(e) {
     e.preventDefault();
+    if (loading || uploadInFlight.current || currentFileForDetection || deletingAbono) return;
+    if (receiptLinkSave) {
+      setLoading(true);
+      try {
+        await linkReceipts(receiptLinkSave.saved, receiptLinkSave.pending);
+      } finally {
+        setLoading(false);
+      }
+      return;
+    }
     
     // Verificar si el submit fue disparado por Enter (no por click del botón)
     if (e.nativeEvent?.submitter === null) {
@@ -840,97 +695,8 @@ export default function NewOrderModal({
     console.log('📤 [DEBUG] Payload completo:', payload);
 
     try {
-      let saved;
-      if (editMode && order) {
-        saved = await api.updateOrder(order.code, payload);
-        
-        // Persistir comprobantes que aún no tienen ID (comprobantes temporales)
-        if (form.abono_images && form.abono_images.length) {
-          const toPersist = form.abono_images.filter(a => !a.id);
-          console.log('💾 Persistiendo comprobantes temporales en modo edición:', toPersist.length);
-          
-          for (const item of toPersist) {
-            try {
-              const res = await authenticatedFetch(`/api/orders/${order.code}/receipts`, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ 
-                  url: item.url, 
-                  filename: item.filename,
-                  storage_key: item.storage_key 
-                })
-              });
-              if (res.ok) {
-                const data = await res.json();
-                console.log('✅ Comprobante persistido:', data);
-              } else {
-                console.error('❌ Error persistiendo comprobante:', await res.text());
-              }
-            } catch (err) {
-              console.error('❌ Error persistiendo comprobante:', err);
-            }
-          }
-        }
-        
-        // Notificar si hubo auto-cambio de estado
-        if (saved.auto_status_changed) {
-          onNotify?.(`Pedido editado correctamente: ${order?.code || ''} (movido automáticamente a "Recibido" por tener abono)`, "success");
-        } else {
-          onNotify?.(`Pedido editado correctamente${order?.code ? `: ${order.code}` : ""}`, "success");
-        }
-        onUpdated?.(saved);
-      } else {
-        saved = await api.createOrder(payload); // FastAPI devuelve objeto plano: { code, ... }
-        console.log('💾 Orden creada:', saved.code);
-        
-        // Combinar form.abono_images con uploadedFilesRef (por si el estado no se actualizó)
-        const allImages = dedupeReceipts([...(form.abono_images || []), ...uploadedFilesRef.current]);
-        
-        // Si hay comprobantes locales (sin id), persistirlos para asociarlos a la nueva orden
-        if (allImages && allImages.length) {
-          const toPersist = allImages.filter(a => !a.id);
-          console.log(`💾 Persistiendo ${toPersist.length} comprobante(s) en orden ${saved.code}`);
-          
-          const persisted = [];
-          for (const item of toPersist) {
-            try {
-              const res = await authenticatedFetch(`/api/orders/${saved.code}/receipts`, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ 
-                  url: item.url, 
-                  filename: item.filename,
-                  storage_key: item.storage_key 
-                })
-              });
-              
-              if (res.ok) {
-                const data = await res.json();
-                persisted.push({ id: data.id, url: data.url, filename: data.filename, uploaded_at: data.uploaded_at });
-              } else {
-                const errorText = await res.text();
-                console.error('❌ Error guardando comprobante:', errorText);
-                persisted.push(item);
-              }
-            } catch (err) {
-              console.error('❌ Error persistiendo comprobante:', err);
-              persisted.push(item);
-            }
-          }
-          // Merge persisted receipts into the saved response so caller sees them
-          saved.receipts = persisted;
-          console.log(`✅ ${persisted.filter(p => p.id).length}/${toPersist.length} comprobante(s) guardado(s)`);
-        }
-        
-        // Notificar si hubo auto-cambio de estado
-        if (saved.auto_status_changed) {
-          onNotify?.(`Pedido creado: ${saved.code} (movido automáticamente a "Recibido" por tener abono)`, "success");
-        } else {
-          onNotify?.(`Pedido creado: ${saved.code}`, "success");
-        }
-        onCreated?.(saved);
-      }
-      onClose?.();
+      const saved = editMode && order ? await api.updateOrder(order.code, payload) : await api.createOrder(payload);
+      await linkReceipts(saved, form.abono_images.filter(image => !image.id && image.storage_key));
     } catch (err) {
       let msg = "Error de red";
       let status = null;
@@ -976,6 +742,8 @@ export default function NewOrderModal({
           </div>
 
   <form onSubmit={handleSubmit} className="flex min-h-0 flex-1 flex-col">
+          {/* Chromium cannot scroll a fieldset, so it only provides the disabled state here. */}
+          <fieldset disabled={Boolean(receiptLinkSave) || uploading || loading} className="contents">
           <div className="grid min-h-0 flex-1 grid-cols-1 gap-4 overflow-y-auto p-5 sm:grid-cols-2">
           {/* 1a fila */}
           <label className="text-sm">
@@ -1159,7 +927,7 @@ export default function NewOrderModal({
                 type="file" 
                 accept="image/*" 
                 onChange={handleFileChange} 
-                disabled={uploading} 
+                disabled={Boolean(currentFileForDetection)}
                 multiple 
                 className="hidden"
               />
@@ -1229,7 +997,9 @@ export default function NewOrderModal({
                         onClick={(e) => {
                           e.stopPropagation();
                           const url = normalizeServerUrl(u.url || u);
-                          window.dispatchEvent(new CustomEvent('open-comprobante-preview', { detail: { url } }));
+                          window.dispatchEvent(new CustomEvent('open-comprobante-preview', {
+                            detail: { url, storageKey: u.storage_key },
+                          }));
                         }}
                         title="Ver comprobante"
                       >
@@ -1252,18 +1022,27 @@ export default function NewOrderModal({
           </div>
 
           {/* Componente de detección automática de montos */}
-          {showAmountDetection && currentFileForDetection && (
+          {currentFileForDetection && (
             <div className="col-span-full">
               <AmountDetection
+                key={pendingFiles.length}
                 file={currentFileForDetection}
                 items={items}
                 selectedItemId={selectedItemId}
                 onItemSelected={setSelectedItemId}
                 onAmountDetected={handleAmountDetected}
-                onCancel={handleDetectionCanceled}
-                onSkipFile={handleSkipFile}
-                isVisible={showAmountDetection}
+                onSkipFile={() => { if (!uploadInFlight.current) finishFileProcessing(); }}
+                uploading={uploading}
               />
+              {uploadRetry && (
+                <div className="mt-2 text-sm text-rose-700">
+                  <p role="alert">{uploadRetry.message}</p>
+                  <button type="button" className="font-medium underline" disabled={uploading}
+                    onClick={() => handleAmountDetected(uploadRetry.amount, uploadRetry.itemId, uploadRetry.mode)}>
+                    Reintentar subida
+                  </button>
+                </div>
+              )}
             </div>
           )}
 
@@ -1324,10 +1103,11 @@ export default function NewOrderModal({
           {error && <p role="alert" className="col-span-full text-sm text-rose-600">{error}</p>}
           {uniformInvalid && <p role="alert" className="col-span-full text-sm text-rose-600">Revisa las prendas, tallas, cantidades y abonos antes de guardar.</p>}
           </div>
+          </fieldset>
           <div className="flex shrink-0 flex-wrap items-center gap-3 border-t bg-white px-5 py-3">
             <button
-              disabled={loading || deletingAbono || (editMode && !isDirty) || !isValid || uniformInvalid}
-              aria-disabled={loading || deletingAbono || (editMode && !isDirty) || !isValid || uniformInvalid}
+              disabled={loading || deletingAbono || Boolean(currentFileForDetection) ||
+                (!receiptLinkSave && ((editMode && !isDirty) || !isValid || uniformInvalid))}
               title={
                 !isValid
                   ? "Completa los campos requeridos"
@@ -1338,15 +1118,18 @@ export default function NewOrderModal({
               type="submit"
               className="rounded-xl bg-sky-600 px-4 py-2 text-sm font-medium text-white hover:bg-sky-700 disabled:opacity-50"
             >
-              {editMode ? "Guardar cambios" : "Crear pedido"}
+              {receiptLinkSave ? "Reintentar vinculación" : editMode ? "Guardar cambios" : "Crear pedido"}
             </button>
             <button
               type="button"
-              onClick={onClose}
+              onClick={() => {
+                if (receiptLinkSave) (editMode ? onUpdated : onCreated)?.(receiptLinkSave.saved);
+                onClose?.();
+              }}
               className="rounded-xl border border-slate-300 px-4 py-2 text-sm hover:bg-slate-50"
-              disabled={loading}
+              disabled={loading || uploading}
             >
-              Cancelar
+              {receiptLinkSave ? "Cerrar sin vincular" : "Cancelar"}
             </button>
             {loading && <span className="text-sm text-slate-500">Guardando…</span>}
             {isDueInvalid && (

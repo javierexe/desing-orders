@@ -1,100 +1,91 @@
+import logging
 import os
+import re
 import uuid
-from supabase import create_client, Client
-from fastapi import HTTPException
-from typing import Optional
-from dotenv import load_dotenv
+from contextlib import contextmanager
+from datetime import datetime
 
-# Cargar variables de entorno
+from dotenv import load_dotenv
+from fastapi import HTTPException
+from httpx import Client, HTTPError
+from storage3 import SyncStorageClient
+from storage3.exceptions import StorageApiError
+
 load_dotenv()
+logger = logging.getLogger(__name__)
+
 
 class SupabaseStorage:
-    def __init__(self):
-        self.url = os.getenv("SUPABASE_URL")
+    def __init__(self, access_token: str):
+        self.url = os.getenv("SUPABASE_URL", "").rstrip("/")
         self.key = os.getenv("SUPABASE_ANON_KEY")
-        
+        self.bucket_name = os.getenv("SUPABASE_BUCKET", "order-receipts")
         if not self.url or not self.key:
-            raise RuntimeError(
-                "SUPABASE_URL and SUPABASE_ANON_KEY must be set in environment variables"
-            )
-        
-        self.client: Client = create_client(self.url, self.key)
-        self.bucket_name = os.getenv("SUPABASE_BUCKET", "order-receipts")  # Bucket en Supabase (ver Copilot instructions)
+            logger.error("Receipt Storage is not configured")
+            raise HTTPException(503, "Almacenamiento de comprobantes no configurado")
+        self.access_token = access_token
 
-    def upload_file(self, file_content: bytes, filename: str, content_type: str, order_code: str = None, amount: int = None) -> tuple[str, str]:
-        """
-        Sube un archivo a Supabase Storage con nombre descriptivo
-        Returns: (public_url, storage_key)
-        
-        Args:
-            file_content: Contenido del archivo
-            filename: Nombre original del archivo
-            content_type: Tipo MIME
-            order_code: Código de la orden (ej: OT-123) - opcional
-            amount: Monto del abono en pesos - opcional
-        """
+    @contextmanager
+    def bucket(self):
+        headers = {"apikey": self.key, "Authorization": f"Bearer {self.access_token}"}
         try:
-            # Generar nombre descriptivo
-            file_extension = filename.split('.')[-1] if '.' in filename else 'jpg'
-            
-            # Construir nombre: {orden}_{monto}_{timestamp}_{uuid}.ext
-            # Ejemplo: OT-123_50000_20231008_abc123.jpg
-            from datetime import datetime
-            timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
-            short_uuid = str(uuid.uuid4())[:8]  # Solo los primeros 8 caracteres del UUID
-            
-            if order_code and amount is not None:
-                # Formato: OT-123_50000CLP_20231008_143022_abc123.jpg
-                unique_filename = f"{order_code}_{amount}CLP_{timestamp}_{short_uuid}.{file_extension}"
-            elif order_code:
-                # Formato: OT-123_20231008_143022_abc123.jpg
-                unique_filename = f"{order_code}_{timestamp}_{short_uuid}.{file_extension}"
-            else:
-                # Fallback: solo timestamp y uuid (para casos sin metadata)
-                unique_filename = f"comprobante_{timestamp}_{short_uuid}.{file_extension}"
-            
-            storage_path = f"comprobantes/{unique_filename}"
-            
-            # Subir archivo
-            response = self.client.storage.from_(self.bucket_name).upload(
-                path=storage_path,
-                file=file_content,
-                file_options={"content-type": content_type}
-            )
-            
-            # La nueva versión de supabase-py retorna directamente el resultado
-            if response:
-                # Obtener URL pública
-                public_url = self.client.storage.from_(self.bucket_name).get_public_url(storage_path)
-                # Limpiar caracteres extra al final de la URL
-                if public_url.endswith('?'):
-                    public_url = public_url[:-1]
-                return public_url, storage_path
-            else:
-                raise HTTPException(
-                    status_code=500, 
-                    detail=f"Error uploading file: Upload failed"
-                )
-                
-        except Exception as e:
-            raise HTTPException(status_code=500, detail=f"Error uploading to Supabase: {str(e)}")
+            with Client(timeout=20, headers=headers) as client:
+                storage = SyncStorageClient(f"{self.url}/storage/v1", headers=headers, http_client=client)
+                yield storage.from_(self.bucket_name)
+        except (StorageApiError, HTTPError) as error:
+            logger.warning("Receipt Storage operation failed (%s, HTTP %s)",
+                           type(error).__name__, getattr(error, "status", None))
+            raise HTTPException(502, "No se pudo acceder al almacenamiento de comprobantes") from error
+
+    def upload_file(
+        self, file_content: bytes, filename: str, content_type: str,
+        order_code: str | None = None, amount: int | None = None,
+    ) -> tuple[str, str]:
+        extension = filename.rpartition(".")[2].lower()
+        if not re.fullmatch(r"[a-z0-9]{1,10}", extension):
+            extension = "jpg"
+        prefix = order_code if order_code and re.fullmatch(r"[a-zA-Z0-9_-]{1,50}", order_code) else "comprobante"
+        if prefix == order_code and amount is not None:
+            prefix += f"_{amount}CLP"
+        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        storage_key = f"comprobantes/{prefix}_{timestamp}_{uuid.uuid4().hex[:8]}.{extension}"
+        with self.bucket() as bucket:
+            bucket.upload(storage_key, file_content, {"content-type": content_type})
+            return bucket.get_public_url(storage_key).removesuffix("?"), storage_key
+
+    def signed_url(self, storage_key: str) -> str:
+        with self.bucket() as bucket:
+            return bucket.create_signed_url(storage_key, 60)["signedURL"]
 
     def delete_file(self, storage_key: str) -> bool:
-        """
-        Elimina un archivo de Supabase Storage
-        """
+        """True when the object was removed or is confirmed absent."""
+        with self.bucket() as bucket:
+            if bucket.remove([storage_key]):
+                return True
+        # RLS hides objects from non-members, so an empty removal only proves
+        # absence when the caller is confirmed as receipt staff.
+        if self.caller_is_receipt_staff():
+            logger.info("Receipt object already absent; removing its database record")
+            return True
+        return False
+
+    def caller_is_receipt_staff(self) -> bool:
+        headers = {"apikey": self.key, "Authorization": f"Bearer {self.access_token}"}
         try:
-            response = self.client.storage.from_(self.bucket_name).remove([storage_key])
-            return response.data is not None
-        except Exception as e:
-            print(f"Error deleting file from Supabase: {e}")
+            with Client(timeout=20, headers=headers) as client:
+                response = client.post(f"{self.url}/rest/v1/rpc/receipt_storage_is_staff", json={})
+            return response.status_code == 200 and response.json() is True
+        except (HTTPError, ValueError):
+            logger.warning("Receipt staff membership check failed")
             return False
 
-# Instancia global
-supabase_storage = None
 
-def get_supabase_storage() -> SupabaseStorage:
-    global supabase_storage
-    if supabase_storage is None:
-        supabase_storage = SupabaseStorage()
-    return supabase_storage
+def get_supabase_storage(access_token: str) -> SupabaseStorage:
+    if not access_token:
+        raise RuntimeError("Receipt Storage requires an authenticated staff access token")
+    return SupabaseStorage(access_token)
+
+
+def valid_receipt_key(key: str) -> bool:
+    directory, _, filename = key.partition("/")
+    return directory == "comprobantes" and bool(filename) and filename not in {".", ".."} and "/" not in filename

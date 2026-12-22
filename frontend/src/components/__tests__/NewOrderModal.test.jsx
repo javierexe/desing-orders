@@ -5,11 +5,14 @@ import { test, expect, beforeEach, afterEach, vi } from 'vitest';
 import NewOrderModal from '../NewOrderModal';
 import { ConfirmDialogProvider } from '../ConfirmDialog';
 import { api, authenticatedFetch } from '../../lib/api';
+import { extractTextFromImage } from '../../utils/ocrServiceFrontend';
+import PreviewModal from '../PreviewModal';
 
 vi.mock('../../lib/api', async importOriginal => ({
   ...await importOriginal(),
   authenticatedFetch: vi.fn(),
 }));
+vi.mock('../../utils/ocrServiceFrontend', () => ({ extractTextFromImage: vi.fn() }));
 
 beforeEach(() => {
   // Reset mocks before each test
@@ -50,6 +53,194 @@ function uniformOrder(status = 'pre-pedido') {
 function mockCatalog() {
   vi.spyOn(api, 'get').mockImplementation(async path => path === '/uniform-catalog' ? catalog : []);
 }
+
+function pickReceipts(...names) {
+  const files = names.map(name => new File(["synthetic"], name, { type: "image/png" }));
+  fireEvent.change(document.querySelector('input[type="file"]'), { target: { files } });
+}
+
+function uploadedReceipt(name) {
+  return { url: `https://storage.example.test/public/${name}`, storage_key: `comprobantes/${name}` };
+}
+
+const response = body => ({ ok: true, json: async () => body });
+
+test('retrying a receipt link does not create another order or upload again', async () => {
+  vi.spyOn(api, "get").mockImplementation(async path =>
+    path === "/clientes?activo=true" ? [{ id: 1, nombre: "Cliente de prueba" }] : []);
+  extractTextFromImage.mockResolvedValueOnce({ success: true, text: "" });
+  const receipt = { ...uploadedReceipt("new.png"), filename: "new.png", id: 1 };
+  const create = vi.spyOn(api, "createOrder").mockResolvedValue({ code: "OT-NEW" });
+  authenticatedFetch.mockResolvedValueOnce(response(receipt))
+    .mockResolvedValueOnce({ ok: false, status: 503 })
+    .mockResolvedValueOnce(response(receipt));
+  const onCreated = vi.fn();
+  render(<NewOrderModal open onCreated={onCreated} />);
+
+  fireEvent.change(screen.getByPlaceholderText("Buscar o crear cliente..."), { target: { value: "Cliente" } });
+  await userEvent.click(await screen.findByRole("button", { name: "Cliente de prueba" }));
+  fireEvent.change(screen.getByPlaceholderText("Nombre del proyecto"), { target: { value: "Pedido de prueba" } });
+  fireEvent.change(screen.getByLabelText("Fecha entrega"), { target: { value: "2099-12-20" } });
+  pickReceipts("new.png");
+  await userEvent.click(screen.getByRole("button", { name: "Adjuntar sin aplicar monto" }));
+  await screen.findByText("new.png");
+  await userEvent.click(screen.getByRole("button", { name: "Crear pedido" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("El pedido OT-NEW se guardó");
+  await userEvent.click(screen.getByRole("button", { name: "Reintentar vinculación" }));
+
+  await waitFor(() => expect(onCreated).toHaveBeenCalledWith({ code: "OT-NEW", receipts: [receipt] }));
+  expect(create).toHaveBeenCalledTimes(1);
+  expect(authenticatedFetch.mock.calls.map(([url]) => url)).toEqual([
+    "/api/upload-abono-image", "/api/orders/OT-NEW/receipts", "/api/orders/OT-NEW/receipts",
+  ]);
+});
+
+test('attaches after OCR fails without requiring an item or changing the payment', async () => {
+  mockCatalog();
+  extractTextFromImage.mockRejectedValueOnce(new Error('OCR no disponible'));
+  authenticatedFetch.mockResolvedValueOnce(response(uploadedReceipt("manual.png")));
+  render(<NewOrderModal open editMode order={uniformOrder()} />);
+
+  pickReceipts("manual.png");
+  expect(await screen.findByText("OCR no disponible")).toBeInTheDocument();
+  await userEvent.click(screen.getByRole("button", { name: "Adjuntar sin aplicar monto" }));
+
+  expect(await screen.findByTitle("Ver comprobante")).toBeInTheDocument();
+  expect(authenticatedFetch.mock.calls[0][1].body.get("file").name).toBe("manual.png");
+  expect(screen.getByLabelText("Abono 1").value).not.toMatch(/[1-9]/);
+});
+
+test('reports a missing OCR amount and still allows attaching without a payment', async () => {
+  mockCatalog();
+  extractTextFromImage.mockResolvedValueOnce({ success: true, text: "Transferencia exitosa" });
+  authenticatedFetch.mockResolvedValueOnce(response(uploadedReceipt("sin-monto.png")));
+  render(<NewOrderModal open editMode order={uniformOrder()} />);
+
+  pickReceipts("sin-monto.png");
+  expect(await screen.findByText("No se detectó un monto")).toBeInTheDocument();
+  expect(screen.queryByText("Monto detectado")).not.toBeInTheDocument();
+  expect(screen.queryByText(/Confianza/)).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Usar este monto" })).not.toBeInTheDocument();
+  await userEvent.click(screen.getByRole("button", { name: "Adjuntar sin aplicar monto" }));
+
+  expect(await screen.findByTitle("Ver comprobante")).toBeInTheDocument();
+  expect(screen.getByLabelText("Abono 1").value).not.toMatch(/[1-9]/);
+});
+
+test('locks the form during an upload without making the fieldset the scroll container', async () => {
+  mockCatalog();
+  extractTextFromImage.mockRejectedValueOnce(new Error('OCR no disponible'));
+  let finishUpload;
+  authenticatedFetch.mockReturnValueOnce(new Promise(resolve => { finishUpload = resolve; }));
+  render(<NewOrderModal open editMode order={uniformOrder()} />);
+
+  const scroller = document.querySelector('form .overflow-y-auto');
+  expect(scroller.tagName).toBe("DIV");
+  expect(scroller.closest("fieldset")).not.toBeNull();
+  pickReceipts("lento.png");
+  await userEvent.click(await screen.findByRole("button", { name: "Adjuntar sin aplicar monto" }));
+  await waitFor(() => expect(screen.getByLabelText("Abono 1")).toBeDisabled());
+
+  finishUpload(response(uploadedReceipt("lento.png")));
+  expect(await screen.findByTitle("Ver comprobante")).toBeInTheDocument();
+  expect(screen.getByLabelText("Abono 1")).toBeEnabled();
+});
+
+test('retains the failed image and applies its payment once; the next image gets fresh OCR', async () => {
+  mockCatalog();
+  extractTextFromImage.mockResolvedValueOnce({ success: true, text: "Monto transferido $10.000" })
+    .mockResolvedValueOnce({ success: true, text: "Monto transferido $2.000" });
+  authenticatedFetch.mockResolvedValueOnce({ ok: false, status: 502, json: async () => ({ detail: "Storage no disponible" }) })
+    .mockResolvedValueOnce(response(uploadedReceipt("first.png")))
+    .mockResolvedValueOnce(response({ ...uploadedReceipt("first.png"), id: 8 }));
+  const order = uniformOrder();
+  const update = vi.spyOn(api, "updateOrder").mockResolvedValue(order);
+  render(<NewOrderModal open editMode order={order} />);
+
+  pickReceipts("first.png", "second.png");
+  const confirm = await screen.findByRole("button", { name: "Usar este monto" });
+  fireEvent.change(screen.getByRole("option", { name: "Selecciona un item..." }).parentElement, { target: { value: "1" } });
+  await userEvent.click(confirm);
+  expect(await screen.findByRole("alert")).toHaveTextContent("Storage no disponible");
+  expect(screen.getByLabelText("Abono 1").value).not.toMatch(/[1-9]/);
+  expect(screen.getByRole("button", { name: "Guardar cambios" })).toBeDisabled();
+  expect(extractTextFromImage).toHaveBeenCalledTimes(1);
+
+  await userEvent.click(screen.getByRole("button", { name: "Reintentar subida" }));
+  await waitFor(() => expect(extractTextFromImage.mock.calls.map(([file]) => file.name))
+    .toEqual(["first.png", "second.png"]));
+  expect(authenticatedFetch.mock.calls.slice(0, 2).map(([, request]) => request.body.get("file").name))
+    .toEqual(["first.png", "first.png"]);
+  expect(screen.getByRole("option", { name: "Selecciona un item..." }).parentElement.value).toBe("");
+  await userEvent.click(screen.getByRole("button", { name: "Omitir archivo" }));
+  await userEvent.click(screen.getByRole("button", { name: "Guardar cambios" }));
+  await waitFor(() => expect(update).toHaveBeenCalledWith(order.code, expect.objectContaining({
+    status: "recibido", items: [expect.objectContaining({ paid_amount: 10000 }), expect.anything()],
+  })));
+});
+
+test('retries only failed receipt links and previews a persisted receipt on reopen', async () => {
+  mockCatalog();
+  extractTextFromImage.mockImplementation(async () => ({ success: true, text: "" }));
+  const order = uniformOrder();
+  const first = { ...uploadedReceipt("first.png"), filename: "first.png", id: 11 };
+  const second = { ...uploadedReceipt("second.png"), filename: "second.png", id: 12 };
+  const signedUrl = "https://storage.example.test/sign/second.png?token=synthetic";
+  authenticatedFetch.mockResolvedValueOnce(response(first))
+    .mockResolvedValueOnce(response(second))
+    .mockResolvedValueOnce(response(first))
+    .mockResolvedValueOnce({ ok: false, status: 503 })
+    .mockResolvedValueOnce(response(second))
+    .mockResolvedValueOnce(response({ url: signedUrl }));
+  const update = vi.spyOn(api, "updateOrder").mockResolvedValue(order);
+  const onUpdated = vi.fn();
+  const { rerender } = render(<><NewOrderModal open editMode order={order} onUpdated={onUpdated} /><PreviewModal /></>);
+
+  pickReceipts("first.png", "second.png");
+  await userEvent.click(screen.getByRole("button", { name: "Adjuntar sin aplicar monto" }));
+  await screen.findByText("first.png");
+  await userEvent.click(screen.getByRole("button", { name: "Adjuntar sin aplicar monto" }));
+  await screen.findByText("second.png");
+  await userEvent.click(screen.getByRole("button", { name: "Guardar cambios" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("no se pudieron vincular");
+  expect(onUpdated).not.toHaveBeenCalled();
+
+  await userEvent.click(screen.getByRole("button", { name: "Reintentar vinculación" }));
+  await waitFor(() => expect(onUpdated).toHaveBeenCalledWith(expect.objectContaining({ receipts: [first, second] })));
+  expect(update).toHaveBeenCalledTimes(1);
+  expect(authenticatedFetch.mock.calls.slice(2).map(([, request]) => JSON.parse(request.body).storage_key))
+    .toEqual([first.storage_key, second.storage_key, second.storage_key]);
+
+  rerender(<><NewOrderModal open={false} /><PreviewModal /></>);
+  rerender(<><NewOrderModal open editMode order={{ ...order, receipts: [first, second] }} /><PreviewModal /></>);
+  await userEvent.click(screen.getAllByTitle("Ver comprobante")[1]);
+  await waitFor(() => expect(document.querySelector('img[alt="Comprobante de abono"]')).toHaveAttribute("src", signedUrl));
+  fireEvent.load(document.querySelector('img[alt="Comprobante de abono"]'));
+  expect(screen.getByRole("img", { name: "Comprobante de abono" })).toHaveAttribute("src", signedUrl);
+  expect(authenticatedFetch.mock.lastCall[0]).toBe("/api/receipt-image?storage_key=comprobantes%2Fsecond.png");
+});
+
+test('preview retry requests a fresh signed URL after failures and expiry', async () => {
+  const signed = n => `https://storage.example.test/sign/r.png?token=synthetic-${n}`;
+  authenticatedFetch.mockResolvedValueOnce({ ok: false, status: 503 })
+    .mockResolvedValueOnce(response({ url: signed(1) }))
+    .mockResolvedValueOnce(response({ url: signed(2) }));
+  render(<PreviewModal />);
+  window.dispatchEvent(new CustomEvent('open-comprobante-preview', {
+    detail: { url: 'https://storage.example.test/public/r.png', storageKey: 'comprobantes/r.png' },
+  }));
+  expect(await screen.findByRole('alert')).toHaveTextContent('No se pudo abrir');
+
+  await userEvent.click(screen.getByRole('button', { name: 'Reintentar' }));
+  const image = () => document.querySelector('img[alt="Comprobante de abono"]');
+  await waitFor(() => expect(image()).toHaveAttribute('src', signed(1)));
+  fireEvent.error(image());
+  await userEvent.click(await screen.findByRole('button', { name: 'Reintentar' }));
+  await waitFor(() => expect(image()).toHaveAttribute('src', signed(2)));
+  expect(authenticatedFetch).toHaveBeenCalledTimes(3);
+  expect(new Set(authenticatedFetch.mock.calls.map(([path]) => path)))
+    .toEqual(new Set(['/api/receipt-image?storage_key=comprobantes%2Fr.png']));
+});
 
 test('shows eye icon and opens preview modal on click', async () => {
   const onClose = vi.fn();
